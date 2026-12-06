@@ -84,10 +84,10 @@ public class ItemVendorLocationIpc : IDisposable
 
         foreach (var npcInfo in itemInfo.NpcInfos)
         {
-            if (npcInfo.Location != null)
+            // 地圖解不開的商人當成「沒有位置」，不讓一筆壞資料把整次查詢變成例外。
+            if (npcInfo.Location != null && npcInfo.Location.TryGetMapCoordinates(out var mapX, out var mapY))
             {
-                var location = npcInfo.Location;
-                vendors.Add((npcInfo.Id, location.TerritoryType, (location.MapX, location.MapY)));
+                vendors.Add((npcInfo.Id, npcInfo.Location.TerritoryType, (mapX, mapY)));
             }
             else if(!filterNoLocation)
             {
@@ -106,10 +106,10 @@ public class ItemVendorLocationIpc : IDisposable
     private static (uint territory, (float x, float y))? GetVendorLocation(uint npcId)
     {
         var npcLocation = Service.Plugin.ItemLookup.GetNpcLocation(npcId);
-        if (npcLocation == null)
+        if (npcLocation == null || !npcLocation.TryGetMapCoordinates(out var mapX, out var mapY))
             return null;
 
-        return (npcLocation.TerritoryType, (npcLocation.MapX, npcLocation.MapY));
+        return (npcLocation.TerritoryType, (mapX, mapY));
     }
     /// <summary>
     /// 給別的外掛用的商人查詢：一次拿到<b>世界座標</b>與人／店／代價。

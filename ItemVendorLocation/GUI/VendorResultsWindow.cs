@@ -57,35 +57,43 @@ public class VendorResultsWindow : Window
             else
             {
                 // The <i>Endeavor</i> fix
-                string placeString = location.TerritoryExcel.PlaceName.Value.Name.ExtractText();
+                string placeString = location.TerritoryExcel.PlaceName.ValueNullable?.Name.ExtractText() ?? string.Empty;
                 placeString = placeString.Replace("\u0002", "");
                 placeString = placeString.Replace("\u001a", "");
                 placeString = placeString.Replace("\u0003", "");
                 placeString = placeString.Replace("\u0001", "");
 
-                placeString = $"{placeString} ({location.MapX:F1}, {location.MapY:F1})";
-
-                // need to use an ID here, the armorer/blacksmith vendors have the same location, resulting in a problem otherwise
-                if (ImGui.Button($"{placeString}###{npcInfo.Id}"))
+                // 地圖解不開時只顯示地名（沒有座標、不開地圖）；每幀擲例外會讓整個視窗變成錯誤面板。
+                if (location.TryGetMapCoordinates(out var mapX, out var mapY))
                 {
-                    Service.HighlightObject.SetNpcInfo([npcInfo]);
-                    _ = Service.GameGui.OpenMapWithMapLink(new(location.TerritoryType, location.MapId, location.MapX, location.MapY, 0f));
-                }
+                    placeString = $"{placeString} ({mapX:F1}, {mapY:F1})";
 
-                var isHoveringButton = ImGui.IsItemHovered();
-
-                if (isHoveringButton)
-                {
-                    if (ImGui.IsMouseReleased(ImGuiMouseButton.Right))
+                    // need to use an ID here, the armorer/blacksmith vendors have the same location, resulting in a problem otherwise
+                    if (ImGui.Button($"{placeString}###{npcInfo.Id}"))
                     {
-                        ImGui.SetClipboardText(string.Format(Loc.Localize("ClipboardFormat", "{0} -> {1}@{2}, costs {3}"), _itemToDisplay.Name, npcInfo.Name, placeString, costStr));
-                        Service.NotificationManager.AddNotification(new()
-                        {
-                            Content = Loc.Localize("CopiedToClipboard", "Copied vendor info to clipboard"),
-                            Title = "ItemVendorLocation",
-                            Type = NotificationType.Success,
-                        });
+                        Service.HighlightObject.SetNpcInfo([npcInfo]);
+                        _ = Service.GameGui.OpenMapWithMapLink(new(location.TerritoryType, location.MapId, mapX, mapY, 0f));
                     }
+
+                    var isHoveringButton = ImGui.IsItemHovered();
+
+                    if (isHoveringButton)
+                    {
+                        if (ImGui.IsMouseReleased(ImGuiMouseButton.Right))
+                        {
+                            ImGui.SetClipboardText(string.Format(Loc.Localize("ClipboardFormat", "{0} -> {1}@{2}, costs {3}"), _itemToDisplay.Name, npcInfo.Name, placeString, costStr));
+                            Service.NotificationManager.AddNotification(new()
+                            {
+                                Content = Loc.Localize("CopiedToClipboard", "Copied vendor info to clipboard"),
+                                Title = "ItemVendorLocation",
+                                Type = NotificationType.Success,
+                            });
+                        }
+                    }
+                }
+                else
+                {
+                    ImGui.Text($"{placeString} ({Loc.Localize("NoMapCoordinates", "no map coordinates")})");
                 }
 
                 ImGui.SameLine();

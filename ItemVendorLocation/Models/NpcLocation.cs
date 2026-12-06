@@ -51,6 +51,24 @@ namespace ItemVendorLocation.Models
                 return ToMapCoordinate(Y, map.SizeFactor, map.OffsetY);
             }
         }
+        /// <summary>
+        /// 不擲例外的地圖座標；地圖解不開回 <see langword="false"/>、座標給 0（呼叫端要當「不知道」，不能當原點）。
+        /// </summary>
+        /// <remarks>每幀畫面與舊 IPC 端點用這個；<see cref="MapX"/>／<see cref="MapY"/> 照舊擲例外（見 <see cref="ResolvedMap"/>）。</remarks>
+        public bool TryGetMapCoordinates(out float mapX, out float mapY)
+        {
+            if ((_map ?? TerritoryExcel.Map.ValueNullable) is not { } map)
+            {
+                mapX = 0;
+                mapY = 0;
+                return false;
+            }
+
+            mapX = ToMapCoordinate(X, map.SizeFactor, map.OffsetX);
+            mapY = ToMapCoordinate(Y, map.SizeFactor, map.OffsetY);
+            return true;
+        }
+
         public float X { get; }
         public float Y { get; }
         public uint TerritoryType => TerritoryExcel.RowId;
