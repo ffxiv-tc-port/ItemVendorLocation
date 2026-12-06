@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using CheapLoc;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Interface.Windowing;
@@ -128,11 +129,12 @@ public class EntryPoint : IDalamudPlugin
             return;
         }
 
-        var text = textNode->NodeText;
         // 這個判斷是「本外掛已經附加過了嗎」的等冪守衛,不是在比對遊戲的文字——
         // 附加內容由 Utilities.GetToolTipString 產生,開頭固定是 ShopSellingPriceLabel。
         // 標籤在地化之後,守衛也必須換成同一個字串,否則每影格都會再附加一次。
-        if (text.ToString().Contains(Utilities.ShopSellingPriceLabel))
+        // 直接比原始位元組：純文字在 SeString 裡就是原樣的 UTF-8，不必每幀解析 payload。
+        _shopSellingPriceLabelUtf8 ??= Encoding.UTF8.GetBytes(Utilities.ShopSellingPriceLabel);
+        if (textNode->NodeText.AsSpan().IndexOf(_shopSellingPriceLabelUtf8) >= 0)
         {
             return;
         }
@@ -159,8 +161,16 @@ public class EntryPoint : IDalamudPlugin
         }
 
         var itemId = Utilities.CorrectItemId(agent->ItemId);
-        textNode->SetText($"{text}    {Utilities.GetToolTipString(itemId)}");
+        var suffix = new SeStringBuilder().AddText("    ").Append(Utilities.GetToolTipString(itemId)).BuiltString.Encode();
+        // 原文位元組原樣接上附加段：原文可能帶 payload，轉成 C# 字串再寫回會把它們變成 U+FFFD。
+        var original = textNode->NodeText.AsSpan();
+        var combined = new byte[original.Length + suffix.Length + 1];
+        original.CopyTo(combined);
+        suffix.CopyTo(combined.AsSpan(original.Length));
+        textNode->SetText((ReadOnlySpan<byte>)combined);
     }
+
+    private static byte[]? _shopSellingPriceLabelUtf8;
 
     private void ContextMenu_OnMenuOpened(IMenuOpenedArgs args)
     {
