@@ -45,7 +45,7 @@ public partial class ItemLookup
 
     private readonly Item _gil;
     private readonly List<Item> _gcSeal;
-    private readonly Addon _fccName;
+    private readonly string _fccName;
 
     private readonly Dictionary<uint, ItemInfo> _itemDataMap = new();
     private readonly Dictionary<uint, NpcLocation> _npcLocations = new();
@@ -83,12 +83,21 @@ public partial class ItemLookup
         _topicSelects = Service.DataManager.GetExcelSheet<TopicSelect>();
         _tomestoneConvert = Service.DataManager.GetExcelSheet<TomestoneConvert>();
 
-        _fccName = Service.DataManager.GetExcelSheet<Addon>().GetRow(102233);
+        _fccName = Service.DataManager.GetExcelSheet<Addon>().GetRowOrDefault(102233)?.Text.ExtractText() ?? string.Empty;
         _gil = _items.GetRow(1);
         _gcSeal = _items.Where(i => i.RowId is >= 20 and <= 22).Select(i => i).ToList();
 
+        // 建表任何一步對不上台服資料時只少那一部分、記 Information，不讓建構子擲例外（＝整個插件不載入）。
         BuildNpcLocation();
-        ApplyNpcLocationCorrections();
+        try
+        {
+            ApplyNpcLocationCorrections();
+        }
+        catch (Exception ex)
+        {
+            Service.PluginLog.Information(ex, "NPC 位置修正表套用到一半失敗，其餘修正略過（多半是遊戲改版後某個區域列不存在）。");
+        }
+
         BuildVendors();
         AddAchievementItem();
 #if DEBUG
@@ -141,11 +150,29 @@ public partial class ItemLookup
     }
 #endif
 
+    private const int MaxReportedVendorFailures = 10;
+
     private void BuildVendors()
     {
+        var failures = 0;
         foreach (var npcBase in _eNpcBases)
         {
-            BuildVendorInfo(npcBase);
+            try
+            {
+                BuildVendorInfo(npcBase);
+            }
+            catch (Exception ex)
+            {
+                if (++failures <= MaxReportedVendorFailures)
+                {
+                    Service.PluginLog.Information(ex, $"商人 {npcBase.RowId} 的商店資料讀不完整，這個商人只列出已讀到的部分。");
+                }
+            }
+        }
+
+        if (failures > MaxReportedVendorFailures)
+        {
+            Service.PluginLog.Information($"共有 {failures} 個商人的商店資料讀不完整（只列出前 {MaxReportedVendorFailures} 個的詳情）。");
         }
     }
 
@@ -529,13 +556,18 @@ public partial class ItemLookup
 
         // housing vendors
         var employmentNpcLists = Service.DataManager.GetSubrowExcelSheet<HousingEmploymentNpcList>();
-        var housingTerrotry = _territoryType.GetRow(282);
+        if (_territoryType.GetRowOrDefault(282) is not { } housingTerrotry)
+        {
+            Service.PluginLog.Information("TerritoryType 282 不存在，房屋雇員商人不標地點。");
+            return;
+        }
 
         foreach (var npc in employmentNpcLists)
         {
             foreach (var id in npc.Select(x => x.MaleENpcBase).Where(i => i.RowId != 0))
             {
-                _npcLocations.Add(id.RowId, new(0, 0, housingTerrotry));
+                // 同一個 NPC 可能已由 LGB／Level 加過；先到的留著。
+                _ = _npcLocations.TryAdd(id.RowId, new(0, 0, housingTerrotry));
             }
         }
     }

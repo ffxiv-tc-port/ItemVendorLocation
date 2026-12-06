@@ -43,9 +43,18 @@ public partial class ItemLookup
     }
 
     // 獨立成方法：lambda 捕獲迴圈裡的 item 時，閉包會在每一筆商品都配置，即使不是成就商店。
+    // 找不到對應成就回空字串（改版刪掉或改了成就列時只少說明，不擲例外）。
     private string GetAchievementDescription(uint itemRowId)
     {
-        return _achievements.Where(i => i.Item.Value.RowId == itemRowId).Select(i => i.Description).First().ExtractText();
+        foreach (var achievement in _achievements)
+        {
+            if (achievement.Item.RowId == itemRowId)
+            {
+                return achievement.Description.ExtractText();
+            }
+        }
+
+        return string.Empty;
     }
 
     private void AddGilShopItem(GilShop gilShop, ENpcBase npcBase, ENpcResident resident, string shop = null)
@@ -154,7 +163,7 @@ public partial class ItemLookup
 
             var cost = shop.ItemData[i].Cost;
 
-            AddItem_Internal(item.Value.RowId, item.Value.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(), null, new() { new(cost, _fccName.Text.ExtractText()) },
+            AddItem_Internal(item.Value.RowId, item.Value.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(), null, new() { new(cost, _fccName) },
                              _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null, ItemType.FcShop,
                              shopId: shop.RowId, shopSheetName: ShopSheets.FccShop);
         }
@@ -353,12 +362,21 @@ public partial class ItemLookup
     {
         for (var i = 1006004u; i <= 1006006; i++)
         {
-            var npcBase = _eNpcBases.GetRow(i);
-            var resident = _eNpcResidents.GetRow(i);
+            if (_eNpcBases.GetRowOrDefault(i) is not { } npcBase || _eNpcResidents.GetRowOrDefault(i) is not { } resident)
+            {
+                Service.PluginLog.Information($"成就商人 {i} 不存在，略過。");
+                continue;
+            }
 
             for (var j = 1769898u; j <= 1769906; j++)
             {
-                AddSpecialItem(_specialShops.GetRow(j), npcBase, resident, ItemType.Achievement);
+                if (_specialShops.GetRowOrDefault(j) is not { } shop)
+                {
+                    Service.PluginLog.Information($"成就商店 {j} 不存在，略過。");
+                    continue;
+                }
+
+                AddSpecialItem(shop, npcBase, resident, ItemType.Achievement);
             }
         }
     }

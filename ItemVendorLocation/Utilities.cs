@@ -483,22 +483,30 @@ internal class Utilities
         }
 
         return itemId is >= 8 or 0
-            ? itemSheet.GetRow(itemId)
+            ? itemSheet.GetRowOrDefault(itemId)
             : useCurrencyType switch
             {
                 16 => Dictionaries.Currencies.TryGetValue(itemId, out var currencyItemId)
-                    ? itemSheet.GetRow(currencyItemId)
-                    : (Item?)null,
-                8 => itemSheet.GetRow(1),
-                4 => itemSheet.GetRow(TomestoneItemRowId(tomestonesItemSheet, itemId)),
-                _ => itemSheet.GetRow(itemId),
+                    ? itemSheet.GetRowOrDefault(currencyItemId)
+                    : null,
+                8 => itemSheet.GetRowOrDefault(1),
+                4 => TomestoneItemRowId(tomestonesItemSheet, itemId) is { } tomestoneItemId ? itemSheet.GetRowOrDefault(tomestoneItemId) : null,
+                _ => itemSheet.GetRowOrDefault(itemId),
             };
     }
 
-    // 獨立成方法：lambda 直接寫在 ConvertCurrency 裡會讓每次呼叫一進來就配置閉包（建表時每筆商品成本都呼叫）。
-    private static uint TomestoneItemRowId(ExcelSheet<TomestonesItem> tomestonesItemSheet, uint itemId)
+    // 寫成迴圈：lambda 直接寫在 ConvertCurrency 裡會讓每次呼叫一進來就配置閉包（建表時每筆商品成本都呼叫）。
+    private static uint? TomestoneItemRowId(ExcelSheet<TomestonesItem> tomestonesItemSheet, uint itemId)
     {
-        return tomestonesItemSheet.First(i => i.Tomestones.Value.RowId == itemId).Item.RowId;
+        foreach (var row in tomestonesItemSheet)
+        {
+            if (row.Tomestones.RowId == itemId)
+            {
+                return row.Item.RowId;
+            }
+        }
+
+        return null;
     }
 
     // 只在索引建立時走到；每個未知代號最多印一行，避免上千筆商店灌爆 log。
