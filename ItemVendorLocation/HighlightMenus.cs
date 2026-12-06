@@ -46,6 +46,45 @@ internal class HighlightMenus : IDisposable
         HighlightCollectablesShopAddon();
     }
 
+    // 只在框架執行緒（Framework.Update）用；每個（視窗, 節點）型別不符只記一次。
+    private static readonly HashSet<(string Addon, uint NodeId)> ReportedComponentMismatches = [];
+
+    /// <summary>
+    /// 取寫死節點 ID 的元件並先比元件型別，不符回 null（呼叫端整段跳過）。
+    /// </summary>
+    /// <remarks>
+    /// 改版把節點換成別種元件時，直接轉型會用錯的版面解參考或寫入（攔不到）；這裡讀元件自己的 ComponentType 擋掉。
+    /// <paramref name="alsoAccepted"/> 給繼承 <typeparamref name="T"/> 版面的子型別（List←TreeList、RadioButton←Tab）。
+    /// </remarks>
+    private static unsafe T* GetTypedComponent<T>(AtkUnitBase* addon, string addonName, uint nodeId, ComponentType expected, ComponentType? alsoAccepted = null)
+        where T : unmanaged
+    {
+        var component = addon->GetComponentByNodeId(nodeId);
+        if (component == null)
+        {
+            return null;
+        }
+
+        var info = (AtkUldComponentInfo*)component->UldManager.Objects;
+        if (info == null)
+        {
+            return null;
+        }
+
+        var actual = info->ComponentType;
+        if (actual == expected || actual == alsoAccepted)
+        {
+            return (T*)component;
+        }
+
+        if (ReportedComponentMismatches.Add((addonName, nodeId)))
+        {
+            Service.PluginLog.Warning($"[HighlightMenus] {addonName} 節點 {nodeId} 的元件型別是 {actual}，預期 {expected}（遊戲改版換了版面？）：這部分的染色先停用。");
+        }
+
+        return null;
+    }
+
     private unsafe void HighlightShopAddon()
     {
         if (_itemInfo == null)
@@ -61,7 +100,7 @@ internal class HighlightMenus : IDisposable
 
         var shopAddon = (AtkUnitBase*)shopAddonPtr.Address;
 
-        var itemList = (AtkComponentList*)shopAddon->GetComponentByNodeId(16);
+        var itemList = GetTypedComponent<AtkComponentList>(shopAddon, "Shop", 16, ComponentType.List, ComponentType.TreeList);
         // 🔴 ItemRendererList 是 AtkComponentList 裡一個獨立的指標欄位,
         // 元件本身取得到不代表清單項目陣列已經配置好。為 null 時 ->ItemRendererList[index]
         // 就是對位址 0 附近解參考,而 ListLength 這時未必是 0(不能靠迴圈跑 0 次擋掉)。
@@ -241,9 +280,9 @@ internal class HighlightMenus : IDisposable
 
         var inclusionShopAddon = (AtkUnitBase*)inclusionShopAddonPtr.Address;
 
-        var category = (AtkComponentDropDownList*)inclusionShopAddon->GetComponentByNodeId(7);
-        var subcategory = (AtkComponentDropDownList*)inclusionShopAddon->GetComponentByNodeId(9);
-        var itemList = (AtkComponentTreeList*)inclusionShopAddon->GetComponentByNodeId(19);
+        var category = GetTypedComponent<AtkComponentDropDownList>(inclusionShopAddon, "InclusionShop", 7, ComponentType.DropDownList);
+        var subcategory = GetTypedComponent<AtkComponentDropDownList>(inclusionShopAddon, "InclusionShop", 9, ComponentType.DropDownList);
+        var itemList = GetTypedComponent<AtkComponentTreeList>(inclusionShopAddon, "InclusionShop", 19, ComponentType.TreeList);
 
         if (category == null || subcategory == null)
         {
@@ -430,11 +469,11 @@ internal class HighlightMenus : IDisposable
         }
 
         // highlight item in list
-        var itemList = (AtkComponentTreeList*)shopExchangeCurrencyAddon->GetComponentByNodeId(19);
+        var itemList = GetTypedComponent<AtkComponentTreeList>(shopExchangeCurrencyAddon, "ShopExchangeCurrency", 19, ComponentType.TreeList);
 
         if (itemList == null)
         {
-            itemList = (AtkComponentTreeList*)shopExchangeCurrencyAddon->GetComponentByNodeId(20);
+            itemList = GetTypedComponent<AtkComponentTreeList>(shopExchangeCurrencyAddon, "ShopExchangeCurrency", 20, ComponentType.TreeList);
         }
 
         if (itemList == null)
@@ -456,7 +495,7 @@ internal class HighlightMenus : IDisposable
 
         var shopExchangeItemAddon = (AtkUnitBase*)shopExchangeItemAddonPtr.Address;
 
-        var itemList = (AtkComponentTreeList*)shopExchangeItemAddon->GetComponentByNodeId(20);
+        var itemList = GetTypedComponent<AtkComponentTreeList>(shopExchangeItemAddon, "ShopExchangeItem", 20, ComponentType.TreeList);
 
         if (itemList == null)
         {
@@ -502,14 +541,14 @@ internal class HighlightMenus : IDisposable
         // 這個字串是我們自己在 AddCollectablesShop 組出來的英文格式,不是遊戲顯示文字。
         var itemCost = shop.Costs[0].Item2.Split(" min ")[0];
 
-        var radioButton = (AtkComponentRadioButton*)collectablesShopAddon->GetComponentByNodeId(nodeId);
+        var radioButton = GetTypedComponent<AtkComponentRadioButton>(collectablesShopAddon, "CollectablesShop", nodeId, ComponentType.RadioButton, ComponentType.Tab);
         if (radioButton == null || radioButton->ButtonBGNode == null)
         {
             return;
         }
         radioButton->ButtonBGNode->Color = Dalamud.Utility.Numerics.VectorExtensions.ToByteColor(Service.Configuration.ShopHighlightColor);
 
-        var itemList = (AtkComponentTreeList*)collectablesShopAddon->GetComponentByNodeId(28);
+        var itemList = GetTypedComponent<AtkComponentTreeList>(collectablesShopAddon, "CollectablesShop", 28, ComponentType.TreeList);
 
         if (itemList == null)
         {
