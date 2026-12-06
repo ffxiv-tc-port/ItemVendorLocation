@@ -321,8 +321,9 @@ public partial class ItemLookup
                 break;
             }
 
+            // 每個獎勵道具各給一份：之後 AddQuestRewardCost 會對各自的清單 AddRange，共用一份會被加兩次。
             AddItem_Internal(rewardItem.RowId, rewardItem.Value.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(), "",
-                             cost, _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null,
+                             [.. cost], _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null,
                              ItemType.QuestReward,
                              shopId: questReward.RowId, shopSheetName: ShopSheets.QuestClassJobReward);
         }
