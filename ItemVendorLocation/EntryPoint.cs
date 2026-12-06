@@ -55,9 +55,6 @@ public class EntryPoint : IDalamudPlugin
         ItemLookup = new();
         Service.Plugin = this;
         Service.Configuration = pi.GetPluginConfig() as PluginConfiguration ?? new PluginConfiguration();
-        Service.ChatTwoIpc = new(pi);
-        Service.ChatTwoIpc.Enable();
-        Service.ItemVendorLocationIpc = new();
         Service.LifestreamIpc = new();
 
         Service.HighlightObject = new();
@@ -75,7 +72,6 @@ public class EntryPoint : IDalamudPlugin
         _windowSystem.AddWindow(Service.SettingsUi);
         _windowSystem.AddWindow(Service.ItemSearchUi);
 
-        Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu += OnOpenChatTwoItemContextMenu;
         Service.ContextMenu.OnMenuOpened += ContextMenu_OnMenuOpened;
         Service.Interface.UiBuilder.Draw += _windowSystem.Draw;
         Service.Interface.UiBuilder.OpenConfigUi += OnOpenConfigUi;
@@ -89,6 +85,12 @@ public class EntryPoint : IDalamudPlugin
             HelpMessage = Loc.Localize("CommandHelpMessage", "Displays the Item Vendor Location config window"),
 
         });
+
+        // 對外的 IPC（ChatTwo 訂閱與自己的 4 個端點）放最後：別的插件不會在上面任何一步還沒做完時就呼叫進來。
+        Service.ChatTwoIpc = new(pi);
+        Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu += OnOpenChatTwoItemContextMenu;
+        Service.ChatTwoIpc.Enable();
+        Service.ItemVendorLocationIpc = new();
     }
 
     private void OnInventoryChanged(IReadOnlyCollection<InventoryEventArgs> events)
@@ -476,22 +478,41 @@ public class EntryPoint : IDalamudPlugin
             return;
         }
 
-        Service.AddonLifecycle.UnregisterListener(AddonEvent.PreDraw, "MiragePrismPrismItemDetail", OnMiragePrismPrismItemDetailPreDraw);
-        Service.AddonLifecycle.UnregisterListener(AddonEvent.PreRequestedUpdate, "ItemDetail", OnItemDetailPreRequestedUpdate);
+        // 每一步各自隔離：前一步擲例外（例如 ChatTwo 已不在）不能讓後面的退訂與 IPC 註銷被跳過。
+        DisposeStep("ItemVendorLocationIpc", () => Service.ItemVendorLocationIpc.Dispose());
+        DisposeStep("ChatTwoIpc", () =>
+        {
+            Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu -= OnOpenChatTwoItemContextMenu;
+            Service.ChatTwoIpc.Disable();
+        });
+        DisposeStep("AddonLifecycle", () =>
+        {
+            Service.AddonLifecycle.UnregisterListener(AddonEvent.PreDraw, "MiragePrismPrismItemDetail", OnMiragePrismPrismItemDetailPreDraw);
+            Service.AddonLifecycle.UnregisterListener(AddonEvent.PreRequestedUpdate, "ItemDetail", OnItemDetailPreRequestedUpdate);
+        });
+        DisposeStep("HighlightObject", () => Service.HighlightObject.Dispose());
+        DisposeStep("HighlightMenus", () => Service.HighlightMenus.Dispose());
+        DisposeStep("CommandManager", () => Service.CommandManager.RemoveHandler(_commandName));
+        DisposeStep("ContextMenu", () => Service.ContextMenu.OnMenuOpened -= ContextMenu_OnMenuOpened);
+        DisposeStep("UiBuilder", () =>
+        {
+            Service.Interface.UiBuilder.Draw -= _windowSystem.Draw;
+            Service.Interface.UiBuilder.OpenConfigUi -= OnOpenConfigUi;
+        });
+        DisposeStep("GameInventory", () => Service.GameInventory.InventoryChangedRaw -= OnInventoryChanged);
+        DisposeStep("WindowSystem", () => _windowSystem.RemoveAllWindows());
+    }
 
-        Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu -= OnOpenChatTwoItemContextMenu;
-        Service.ChatTwoIpc.Disable();
-        Service.ItemVendorLocationIpc.Dispose();
-        Service.HighlightObject.Dispose();
-        Service.HighlightMenus.Dispose();
-
-        _ = Service.CommandManager.RemoveHandler(_commandName);
-        Service.ContextMenu.OnMenuOpened -= ContextMenu_OnMenuOpened;
-
-        Service.Interface.UiBuilder.Draw -= _windowSystem.Draw;
-        Service.Interface.UiBuilder.OpenConfigUi -= OnOpenConfigUi;
-        Service.GameInventory.InventoryChangedRaw -= OnInventoryChanged;
-        _windowSystem.RemoveAllWindows();
+    private static void DisposeStep(string step, System.Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            Service.PluginLog.Error(ex, $"卸載步驟 {step} 失敗，其餘步驟照常進行。");
+        }
     }
 
     public void Dispose()

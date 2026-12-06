@@ -35,7 +35,7 @@ internal class ChatTwoIPC
 
     private string _id = string.Empty;
 
-    public Action<uint> OnOpenChatTwoItemContextMenu;
+    public Action<uint>? OnOpenChatTwoItemContextMenu;
 
     public void Enable()
     {
@@ -94,6 +94,14 @@ internal class ChatTwoIPC
             return;
         }
 
-        OnOpenChatTwoItemContextMenu(item.ItemId);
+        // 這裡跑在 ChatTwo 的繪製裡（經 IPC 呼叫進來）：例外留在本插件記 log，不丟回 ChatTwo。
+        try
+        {
+            OnOpenChatTwoItemContextMenu?.Invoke(item.ItemId);
+        }
+        catch (Exception ex)
+        {
+            Service.PluginLog.Error(ex, "ChatTwo 道具選單的「商人位置」項目處理失敗");
+        }
     }
 }
