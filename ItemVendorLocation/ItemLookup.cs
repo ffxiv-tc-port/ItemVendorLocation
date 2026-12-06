@@ -416,6 +416,26 @@ public partial class ItemLookup
     }
 #endif
 
+    private Dictionary<(uint Territory, int MapIndex), Map>? _mapByIndex;
+
+    // （區域, 地圖索引）→ 表中第一張符合的 Map（TryAdd 保留先到的＝原本逐列掃描取第一筆的語意）；每個 NPC 不必再整張表掃一遍。
+    // 索引以 int 比（MapIndex 是 sbyte、ENpcResident.Map 是無號，原本的 == 也是提升成 int 比）。
+    private Dictionary<(uint Territory, int MapIndex), Map> GetMapByIndex()
+    {
+        if (_mapByIndex != null)
+        {
+            return _mapByIndex;
+        }
+
+        var maps = new Dictionary<(uint, int), Map>();
+        foreach (var map in _maps)
+        {
+            _ = maps.TryAdd((map.TerritoryType.RowId, (int)map.MapIndex), map);
+        }
+
+        return _mapByIndex = maps;
+    }
+
     public void ParseLgbFile(LgbFile lgbFile, TerritoryType sTerritoryType, uint? npcId = null)
     {
         foreach (var sLgbGroup in lgbFile.Layers)
@@ -470,17 +490,8 @@ public partial class ItemLookup
                 }
 
 
-                var mapId = resident.Value.Map;
-                // 取表中第一張符合的圖（同原本的 First）；找不到就是 null，NpcLocation 退回區域預設地圖。
-                Map? map = null;
-                foreach (var candidate in _maps)
-                {
-                    if (candidate.TerritoryType.RowId == sTerritoryType.RowId && candidate.MapIndex == mapId)
-                    {
-                        map = candidate;
-                        break;
-                    }
-                }
+                // 找不到就是 null，NpcLocation 退回區域預設地圖。
+                Map? map = GetMapByIndex().TryGetValue((sTerritoryType.RowId, (int)resident.Value.Map), out var found) ? found : null;
 
                 _npcLocations.Add(npcRowId, new(instanceObject.Transform.Translation.X, instanceObject.Transform.Translation.Z, sTerritoryType, map));
             }
