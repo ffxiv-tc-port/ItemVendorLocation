@@ -12,7 +12,6 @@ internal class Service
     internal static EntryPoint Plugin { get; set; } = null!;
     internal static VendorResultsWindow VendorResultsUi { get; set; } = null!;
     internal static SettingsWindow SettingsUi { get; set; } = null!;
-    internal static ItemSearchWindow ItemSearchUi { get; set; } = null!;
     internal static PluginConfiguration Configuration { get; set; } = null!;
     internal static ChatTwoIPC ChatTwoIpc { get; set; } = null!;
     internal static ItemVendorLocationIpc ItemVendorLocationIpc{ get; set; } = null!;

@@ -64,13 +64,11 @@ public class EntryPoint : IDalamudPlugin
         _windowSystem = new(typeof(EntryPoint).AssemblyQualifiedName);
         Service.SettingsUi = new();
         Service.VendorResultsUi = new();
-        Service.ItemSearchUi = new();
 
         _items = Service.DataManager.GetExcelSheet<Item>()!;
 
         _windowSystem.AddWindow(Service.VendorResultsUi);
         _windowSystem.AddWindow(Service.SettingsUi);
-        _windowSystem.AddWindow(Service.ItemSearchUi);
 
         Service.ContextMenu.OnMenuOpened += ContextMenu_OnMenuOpened;
         Service.Interface.UiBuilder.Draw += _windowSystem.Draw;
@@ -207,7 +205,6 @@ public class EntryPoint : IDalamudPlugin
     {
         if (args.IsNullOrEmpty())
         {
-            //Service.ItemSearchUi.IsOpen = true;
             Service.SettingsUi.IsOpen = true;
             return;
         }

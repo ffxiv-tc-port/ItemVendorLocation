@@ -87,8 +87,6 @@ internal class Localization
             "NPCNameTextColorHelp": { "message": "使用 /pvendor 搜尋時，NPC名稱的聊天文字顏色。" },
             "ResultsViewTypeModifier": { "message": "結果顯示方式修飾鍵" },
             "ResultsViewTypeModifierHelp": { "message": "按住時將變更結果顯示方式。" },
-            "ItemSearchWindowTitle": { "message": "物品商人搜尋" },
-            "SearchLabel": { "message": "搜尋：" },
             "VendorResultsWindowTitle": { "message": "物品購買地點" },
             "PlayerHousing": { "message": "玩家房屋" },
             "CopiedToClipboard": { "message": "已複製商人資訊到剪貼簿" },
