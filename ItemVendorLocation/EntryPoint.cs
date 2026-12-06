@@ -11,8 +11,6 @@ using ItemVendorLocation.Models;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
 using ItemVendorLocation.IPC;
-using ItemVendorLocation.XIVCommon;
-using ItemVendorLocation.XIVCommon.Functions.Tooltips;
 using System.Threading.Tasks;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
@@ -39,8 +37,10 @@ public class EntryPoint : IDalamudPlugin
     public const string _commandName = "/pvendor";
 
     private readonly WindowSystem _windowSystem;
-    private readonly XivCommonBase _xivCommon;
     private readonly ExcelSheet<Item> _items;
+
+    // ItemDetail 字串陣列裡「商店販售價格」那一行的索引。
+    private const int ShopSellingPriceStringIndex = 63;
 
     // TODO: I'm keeping track of this in too many locations. It needs to be cleaned up.
     private static uint _currentItemId = 0;
@@ -59,7 +59,6 @@ public class EntryPoint : IDalamudPlugin
         Service.ItemVendorLocationIpc = new();
         Service.LifestreamIpc = new();
 
-        _xivCommon = new();
         Service.HighlightObject = new();
         Service.HighlightMenus = new();
 
@@ -76,13 +75,13 @@ public class EntryPoint : IDalamudPlugin
         _windowSystem.AddWindow(Service.ItemSearchUi);
 
         Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu += OnOpenChatTwoItemContextMenu;
-        _xivCommon.Functions.Tooltips.OnItemTooltip += Tooltips_OnOnItemTooltip;
         Service.ContextMenu.OnMenuOpened += ContextMenu_OnMenuOpened;
         Service.Interface.UiBuilder.Draw += _windowSystem.Draw;
         Service.Interface.UiBuilder.OpenConfigUi += OnOpenConfigUi;
         Service.GameInventory.InventoryChangedRaw += OnInventoryChanged;
 
         Service.AddonLifecycle.RegisterListener(AddonEvent.PreDraw, "MiragePrismPrismItemDetail", OnMiragePrismPrismItemDetailPreDraw);
+        Service.AddonLifecycle.RegisterListener(AddonEvent.PreRequestedUpdate, "ItemDetail", OnItemDetailPreRequestedUpdate);
 
         _ = Service.CommandManager.AddHandler(_commandName, new(OnCommand)
         {
@@ -286,48 +285,92 @@ public class EntryPoint : IDalamudPlugin
         }
     }
 
-    private unsafe void Tooltips_OnOnItemTooltip(ItemTooltip itemtooltip, ulong itemid)
+    private void OnItemDetailPreRequestedUpdate(AddonEvent type, AddonArgs args)
     {
-        var itemInfo = ItemLookup.GetItemInfo(Utilities.CorrectItemId((uint)itemid));
-        if (itemInfo == null)
+        try
+        {
+            RewriteShopSellingPrice(args);
+        }
+        catch (Exception ex)
+        {
+            Service.PluginLog.Error(ex, "Exception in OnItemTooltip event");
+        }
+    }
+
+    /// <summary>
+    /// 在 ItemDetail 讀字串陣列之前，把「商店販售價格」那一格換成軍票／公會戰績等實際代價。
+    /// </summary>
+    /// <remarks>
+    /// 只寫第 <see cref="ShopSellingPriceStringIndex"/> 格；同一事件 CharacterPanelRefined 寫 7～62、PriceInsight 只動自己的節點，互不覆蓋。
+    /// 那一行沒有冒號（不可出售、部分季節道具）就不改。
+    /// </remarks>
+    private unsafe void RewriteShopSellingPrice(AddonArgs args)
+    {
+        if (args is not AddonRequestedUpdateArgs updateArgs || updateArgs.StringArrayData == nint.Zero)
         {
             return;
         }
 
-        var origStr = itemtooltip[ItemTooltipString.ShopSellingPrice];
-        var colonIndex = origStr.TextValue.IndexOfAny(['：', ':']);
+        var itemInfo = ItemLookup.GetItemInfo(Utilities.CorrectItemId((uint)Service.GameGui.HoveredItem));
+        if (itemInfo?.NpcInfos == null)
+        {
+            return;
+        }
 
+        var stringArray = ((StringArrayData**)updateArgs.StringArrayData)[(int)StringArrayType.ItemDetail];
+        if (stringArray == null || stringArray->StringArray == null || stringArray->Size <= ShopSellingPriceStringIndex)
+        {
+            return;
+        }
+
+        var origPtr = stringArray->StringArray[ShopSellingPriceStringIndex];
+        if (!origPtr.HasValue)
+        {
+            return;
+        }
+
+        var origText = SeString.Parse(origPtr.AsSpan()).TextValue;
+        var colonIndex = origText.IndexOfAny(['：', ':']);
+        if (colonIndex == -1)
+        {
+            return;
+        }
+
+        string costStr;
         switch (itemInfo.Type)
         {
             case ItemType.GcShop:
-                var info = Utilities.PickOwnGcVendor(itemInfo.NpcInfos);
-                if (info == null)
+                var gcVendor = Utilities.PickOwnGcVendor(itemInfo.NpcInfos);
+                if (gcVendor == null)
                 {
                     return;
                 }
 
-                var costStr = $"{info.Costs[0].Item2} x{info.Costs[0].Item1}";
-
-                itemtooltip[ItemTooltipString.ShopSellingPrice] = string.Concat(origStr.TextValue.AsSpan(0, colonIndex), ": ", costStr);
-                return;
+                costStr = $"{gcVendor.Costs[0].Item2} x{gcVendor.Costs[0].Item1}";
+                break;
             case ItemType.SpecialShop:
-                // Avoid modification for certain seasonal items with no Shop Selling Price line
-                if (colonIndex != -1)
+                costStr = Loc.Localize("SpecialVendor", "Special Vendor");
+                break;
+            case ItemType.FcShop:
+                var fcVendor = itemInfo.NpcInfos.FirstOrDefault(i => i.Costs is { Count: > 0 });
+                if (fcVendor == null)
                 {
-                    itemtooltip[ItemTooltipString.ShopSellingPrice] = string.Concat(origStr.TextValue.AsSpan(0, colonIndex), ": ", Loc.Localize("SpecialVendor", "Special Vendor"));
+                    return;
                 }
 
-                return;
-            case ItemType.FcShop:
-                info = itemInfo.NpcInfos.First();
-                costStr = $"{Loc.Localize("FcCredits", "FC Credits")} x{info.Costs[0].Item1}";
-                itemtooltip[ItemTooltipString.ShopSellingPrice] = string.Concat(origStr.TextValue.AsSpan(0, colonIndex), ": ", costStr);
-                return;
+                costStr = $"{Loc.Localize("FcCredits", "FC Credits")} x{fcVendor.Costs[0].Item1}";
+                break;
             case ItemType.CollectableExchange:
-                itemtooltip[ItemTooltipString.ShopSellingPrice] =
-                    string.Concat(origStr.TextValue.AsSpan(0, colonIndex), ": ", Loc.Localize("CollectablesExchangeReward", "Collectables Exchange Reward"));
+                costStr = Loc.Localize("CollectablesExchangeReward", "Collectables Exchange Reward");
+                break;
+            default:
                 return;
         }
+
+        SeString newStr = string.Concat(origText.AsSpan(0, colonIndex), ": ", costStr);
+        byte[] encoded = [.. newStr.Encode(), 0];
+        // suppressUpdates：ItemDetail 本來就要讀這份陣列，不要再排一次更新。
+        stringArray->SetValue(ShopSellingPriceStringIndex, encoded, false, true, true);
     }
 
     private static void ContextMenuCallback(ItemInfo itemInfo)
@@ -424,6 +467,7 @@ public class EntryPoint : IDalamudPlugin
         }
 
         Service.AddonLifecycle.UnregisterListener(AddonEvent.PreDraw, "MiragePrismPrismItemDetail", OnMiragePrismPrismItemDetailPreDraw);
+        Service.AddonLifecycle.UnregisterListener(AddonEvent.PreRequestedUpdate, "ItemDetail", OnItemDetailPreRequestedUpdate);
 
         Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu -= OnOpenChatTwoItemContextMenu;
         Service.ChatTwoIpc.Disable();
@@ -432,8 +476,6 @@ public class EntryPoint : IDalamudPlugin
         Service.HighlightMenus.Dispose();
 
         _ = Service.CommandManager.RemoveHandler(_commandName);
-        _xivCommon.Functions.Tooltips.OnItemTooltip -= Tooltips_OnOnItemTooltip;
-        _xivCommon.Dispose();
         Service.ContextMenu.OnMenuOpened -= ContextMenu_OnMenuOpened;
 
         Service.Interface.UiBuilder.Draw -= _windowSystem.Draw;
