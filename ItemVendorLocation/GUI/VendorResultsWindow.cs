@@ -71,6 +71,7 @@ public class VendorResultsWindow : Window
                     // need to use an ID here, the armorer/blacksmith vendors have the same location, resulting in a problem otherwise
                     if (ImGui.Button($"{placeString}###{npcInfo.Id}"))
                     {
+                        EntryPoint.HighlightOwnedByResultsWindow = true;
                         Service.HighlightObject.SetNpcInfo([npcInfo]);
                         _ = Service.GameGui.OpenMapWithMapLink(new(location.TerritoryType, location.MapId, mapX, mapY, 0f));
                     }
@@ -158,6 +159,7 @@ public class VendorResultsWindow : Window
         // 與地點按鈕同樣的理由：同一列可能有兩個商人站在同一點，label 必須帶 npc id 才不會撞 ImGui id。
         if (ImGui.Button($"{Loc.Localize("TravelButton", "Travel")}###travel{npcInfo.Id}"))
         {
+            EntryPoint.HighlightOwnedByResultsWindow = true;
             Service.HighlightObject.SetNpcInfo([npcInfo]);
 
             // 🔴 location.Y 存的是世界座標 Z（NpcLocation 建構時傳的是 level.X / level.Z），
@@ -192,6 +194,8 @@ public class VendorResultsWindow : Window
                                                 "Let Lifestream take you there: it teleports to the nearest aetheryte if needed, then walks (or flies) to the vendor."));
         }
     }
+
+    public override void OnClose() => EntryPoint.OnResultsWindowClosed();
 
     public override void PreOpenCheck()
     {

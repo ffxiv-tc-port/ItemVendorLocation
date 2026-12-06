@@ -46,6 +46,10 @@ public class EntryPoint : IDalamudPlugin
     // TODO: I'm keeping track of this in too many locations. It needs to be cleaned up.
     private static uint _currentItemId = 0;
 
+    // 目前的 NPC 描邊／商店染色是不是結果視窗設的：是＝關掉結果視窗就清；
+    // 聊天欄單筆結果（/pvendor 等）設的不隨關窗清，照舊等買到那件道具或被下一次查詢取代。換區域不清。
+    internal static volatile bool HighlightOwnedByResultsWindow;
+
     public EntryPoint(IDalamudPluginInterface pi)
     {
         _ = pi.Create<Service>();
@@ -97,10 +101,25 @@ public class EntryPoint : IDalamudPlugin
         {
             if ((e.Type == GameInventoryEvent.Changed || e.Type == GameInventoryEvent.Added) && e.Item.ItemId == _currentItemId)
             {
+                HighlightOwnedByResultsWindow = false;
                 Service.HighlightObject.ClearNpcInfo();
                 Service.HighlightMenus.ClearAllInfo();
             }
         }
+    }
+
+    /// <summary>結果視窗關閉時呼叫（框架執行緒）：描邊是視窗設的才清。</summary>
+    internal static void OnResultsWindowClosed()
+    {
+        if (!HighlightOwnedByResultsWindow)
+        {
+            return;
+        }
+
+        HighlightOwnedByResultsWindow = false;
+        _currentItemId = 0;
+        Service.HighlightObject.ClearNpcInfo();
+        Service.HighlightMenus.ClearAllInfo();
     }
 
     private static unsafe void OnMiragePrismPrismItemDetailPreDraw(AddonEvent type, AddonArgs args)
@@ -424,6 +443,7 @@ public class EntryPoint : IDalamudPlugin
     private static void ShowMultipleVendors(ItemInfo item)
     {
         _currentItemId = item.Id;
+        HighlightOwnedByResultsWindow = true;
         Service.VendorResultsUi.SetItemToDisplay(item);
         Service.VendorResultsUi.IsOpen = true;
         Service.VendorResultsUi.Collapsed = false;
@@ -468,6 +488,7 @@ public class EntryPoint : IDalamudPlugin
         Utilities.OutputChatLine(sb.BuiltString);
         // 描邊與染色的結束點＝這件道具進了背包（OnInventoryChanged）；/pvendor 也走這裡，所以在這裡記下。
         _currentItemId = item.Id;
+        HighlightOwnedByResultsWindow = false;
         Service.HighlightObject.SetNpcInfo([.. item.NpcInfos]);
         Service.HighlightMenus.SetNpcInfo([.. item.NpcInfos]);
         Service.HighlightMenus.SetItemInfo(item);

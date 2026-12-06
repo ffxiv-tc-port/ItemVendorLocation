@@ -75,7 +75,7 @@ internal class Localization
             "ShowShopInfo": { "message": "顯示商店資訊" },
             "ShowShopInfoHelp": { "message": "勾選後，將顯示商店名稱資訊，例如「購買魔法師裝備 - 購買裝備 (Lv. 20-29)」" },
             "HighlightSelectedNpc": { "message": "醒目提示所選NPC" },
-            "HighlightSelectedNpcHelp": { "message": "勾選後，將在畫面上出現販售上次搜尋物品的NPC時進行醒目提示" },
+            "HighlightSelectedNpcHelp": { "message": "勾選後，將在畫面上出現販售上次搜尋物品的NPC時進行醒目提示。從結果視窗查到的提示在關掉結果視窗時清除；聊天欄顯示的查詢結果（如 /pvendor）在買到該物品或下一次查詢時清除，換區域不會清除" },
             "HighlightColor": { "message": "醒目提示顏色" },
             "HighlightMenuSelections": { "message": "醒目提示選單項目" },
             "HighlightMenuSelectionsHelp": { "message": "勾選後，將醒目提示選單項目以便更容易找到物品。\n\n注意：如果您搜尋另一個由已開啟選單的商人所販售的物品，\n這將導致先前的物品與新的物品同時被醒目提示。這是可以修正的，但唯一的方法\n是每次都以原始顏色重新繪製所有未醒目提示的項目。醒目提示是每一\n影格都會執行的，而我不願意為這種我認為很蠢的情況多加一個每影格迴圈。" },
