@@ -41,6 +41,12 @@ internal class HighlightObject : IDisposable
     {
         _ = Service.Framework.Run(() =>
         {
+            // 排進框架執行緒的工作不隨卸載取消：卸載後才輪到的那一次什麼都不做，免得重新描邊。
+            if (_disposed)
+            {
+                return;
+            }
+
             // before we update, we want to know if the previous npc object is still valid
             if (_targetNpcDataId.Any(n => n > 0))
             {
@@ -70,27 +76,43 @@ internal class HighlightObject : IDisposable
             return;
         }
 
-        var gameObjects = Service.ObjectTable.Where(i =>
+        var targets = _targetNpcDataId;
+        var color = on ? Service.Configuration.HighlightColor : ObjectHighlightColor.None;
+        foreach (var gameObject in Service.ObjectTable)
         {
-            if (!i.IsValid())
-                return false;
-            var obj = (GameObject*)i.Address;
-            return _targetNpcDataId.Contains(obj->BaseId);
-        });
+            if (!gameObject.IsValid())
+            {
+                continue;
+            }
 
-        if (!gameObjects.Any())
+            var obj = (GameObject*)gameObject.Address;
+            if (targets.Contains(obj->BaseId))
+            {
+                obj->Highlight(color);
+            }
+        }
+    }
+
+    private volatile bool _disposed;
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Service.Framework.Update -= Framework_OnUpdate;
+
+        // 卸載時把已描邊的 NPC 還原；只在框架執行緒、遊戲沒有正在關閉時做（物件表此時才可安全走訪）。
+        if (!Service.Framework.IsInFrameworkUpdateThread || Service.Framework.IsFrameworkUnloading)
         {
             return;
         }
 
-        foreach (var obj in gameObjects)
+        try
         {
-            ((GameObject*)obj.Address)->Highlight(on ? Service.Configuration.HighlightColor : ObjectHighlightColor.None);
+            ToggleHighlight(false);
         }
-    }
-
-    public void Dispose()
-    {
-        Service.Framework.Update -= Framework_OnUpdate;
+        catch (Exception ex)
+        {
+            Service.PluginLog.Warning(ex, "卸載時還原 NPC 描邊失敗");
+        }
     }
 }

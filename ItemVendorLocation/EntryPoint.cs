@@ -412,6 +412,7 @@ public class EntryPoint : IDalamudPlugin
 
     private static void ShowMultipleVendors(ItemInfo item)
     {
+        _currentItemId = item.Id;
         Service.VendorResultsUi.SetItemToDisplay(item);
         Service.VendorResultsUi.IsOpen = true;
         Service.VendorResultsUi.Collapsed = false;
@@ -445,6 +446,8 @@ public class EntryPoint : IDalamudPlugin
         _ = sb.AddText(Loc.Localize("PurchasedAt", " at "));
         _ = sb.Append(SeString.CreateMapLink(vendor.Location.TerritoryType, vendor.Location.MapId, vendor.Location.MapX, vendor.Location.MapY));
         Utilities.OutputChatLine(sb.BuiltString);
+        // 描邊與染色的結束點＝這件道具進了背包（OnInventoryChanged）；/pvendor 也走這裡，所以在這裡記下。
+        _currentItemId = item.Id;
         Service.HighlightObject.SetNpcInfo([.. item.NpcInfos]);
         Service.HighlightMenus.SetNpcInfo([.. item.NpcInfos]);
         Service.HighlightMenus.SetItemInfo(item);
@@ -452,7 +455,6 @@ public class EntryPoint : IDalamudPlugin
 
     private static void ResultDisplayHandler(ItemInfo item)
     {
-        _currentItemId = item.Id;
         var viewType = Service.Configuration.ResultsViewType;
         if (Service.Configuration.SearchDisplayModifier != VirtualKey.NO_KEY && Service.KeyState.GetRawValue(Service.Configuration.SearchDisplayModifier) == 1)
         {
