@@ -93,6 +93,7 @@ internal class Localization
             "PlayerHousing": { "message": "玩家房屋" },
             "CopiedToClipboard": { "message": "已複製商人資訊到剪貼簿" },
             "NoLocation": { "message": "無地點資訊" },
+            "SearchFailed": { "message": "商人搜尋失敗，詳情請見 /xllog。" },
             "VendorListLabel": { "message": "商人列表：" },
             "RightClickCopyHelp": { "message": "您可以右鍵點擊按鈕以複製商人資訊到剪貼簿" },
             "ClipboardFormat": { "message": "{0} -> {1}@{2}，花費 {3}" },

@@ -218,64 +218,78 @@ public class EntryPoint : IDalamudPlugin
             return;
         }
 
+        // 背景執行緒：沒人 await 這個 Task，例外只會在 GC 終結時記一行沒有插件名的 log ⇒ 在這裡接住並告訴使用者。
         _ = Task.Run(() =>
         {
-            // 使用者照遊戲畫面打的名字可能是 Singular（台服有 20 列與 Name 不同），兩欄都認。
-            var wanted = ItemNameMatch.Normalize(args);
-            bool IsExactName(Item i) => string.Equals(ItemNameMatch.Normalize(i.Name.ExtractText()), wanted, StringComparison.OrdinalIgnoreCase)
-                                        || string.Equals(ItemNameMatch.Normalize(i.Singular.ExtractText()), wanted, StringComparison.OrdinalIgnoreCase);
-            var exact = wanted.Length == 0 ? [] : _items.Where(IsExactName).ToList();
-            if (exact.Count > 0)
+            try
             {
-                foreach (var itemDetails in exact.Select(item => ItemLookup.GetItemInfo(item.RowId)).Where(itemDetails => itemDetails != null))
-                {
-                    ShowSingleVendor(itemDetails!);
-                }
-
-                return;
+                SearchVendors(args);
             }
-
-            var items = _items.Where(i => i.Name.ExtractText().Contains(args, StringComparison.OrdinalIgnoreCase)
-                                          || i.Singular.ExtractText().Contains(args, StringComparison.OrdinalIgnoreCase)).ToList();
-            switch (items.Count)
+            catch (Exception ex)
             {
-                case 0:
-                    Utilities.OutputChatLine(string.Format(Loc.Localize("NoItemsFound", " No items found for \"{0}\""), args));
-                    return;
-                case > 20:
-                    Utilities.OutputChatLine(Loc.Localize("RefineSearch", "You may want to refine your search"));
-                    break;
-            }
-
-            uint results = 0;
-            foreach (var item in items)
-            {
-                if (results == Service.Configuration.MaxSearchResults)
-                {
-                    Utilities.OutputChatLine(string.Format(Loc.Localize("DisplayedMatches", "Displayed {0}/{1} matches."), Service.Configuration.MaxSearchResults, items.Count));
-                    if (items.Count > Service.Configuration.MaxSearchResults)
-                    {
-                        Utilities.OutputChatLine(Loc.Localize("BeMoreSpecific", "You may want to be more specific."));
-                    }
-
-                    break;
-                }
-
-                var itemDetails = ItemLookup.GetItemInfo(item.RowId);
-                if (itemDetails == null)
-                {
-                    continue;
-                }
-
-                results++;
-                ShowSingleVendor(itemDetails);
-            }
-
-            if (results == 0)
-            {
-                Utilities.OutputChatLine(string.Format(Loc.Localize("NoVendorsFound", "No vendors found for \"{0}\""), args));
+                Service.PluginLog.Error(ex, $"/pvendor 搜尋「{args}」失敗");
+                Utilities.OutputChatLine(Loc.Localize("SearchFailed", "Vendor search failed, see /xllog for details."));
             }
         });
+    }
+
+    private void SearchVendors(string args)
+    {
+        // 使用者照遊戲畫面打的名字可能是 Singular（台服有 20 列與 Name 不同），兩欄都認。
+        var wanted = ItemNameMatch.Normalize(args);
+        bool IsExactName(Item i) => string.Equals(ItemNameMatch.Normalize(i.Name.ExtractText()), wanted, StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(ItemNameMatch.Normalize(i.Singular.ExtractText()), wanted, StringComparison.OrdinalIgnoreCase);
+        var exact = wanted.Length == 0 ? [] : _items.Where(IsExactName).ToList();
+        if (exact.Count > 0)
+        {
+            foreach (var itemDetails in exact.Select(item => ItemLookup.GetItemInfo(item.RowId)).Where(itemDetails => itemDetails != null))
+            {
+                ShowSingleVendor(itemDetails!);
+            }
+
+            return;
+        }
+
+        var items = _items.Where(i => i.Name.ExtractText().Contains(args, StringComparison.OrdinalIgnoreCase)
+                                      || i.Singular.ExtractText().Contains(args, StringComparison.OrdinalIgnoreCase)).ToList();
+        switch (items.Count)
+        {
+            case 0:
+                Utilities.OutputChatLine(string.Format(Loc.Localize("NoItemsFound", " No items found for \"{0}\""), args));
+                return;
+            case > 20:
+                Utilities.OutputChatLine(Loc.Localize("RefineSearch", "You may want to refine your search"));
+                break;
+        }
+
+        uint results = 0;
+        foreach (var item in items)
+        {
+            if (results == Service.Configuration.MaxSearchResults)
+            {
+                Utilities.OutputChatLine(string.Format(Loc.Localize("DisplayedMatches", "Displayed {0}/{1} matches."), Service.Configuration.MaxSearchResults, items.Count));
+                if (items.Count > Service.Configuration.MaxSearchResults)
+                {
+                    Utilities.OutputChatLine(Loc.Localize("BeMoreSpecific", "You may want to be more specific."));
+                }
+
+                break;
+            }
+
+            var itemDetails = ItemLookup.GetItemInfo(item.RowId);
+            if (itemDetails == null)
+            {
+                continue;
+            }
+
+            results++;
+            ShowSingleVendor(itemDetails);
+        }
+
+        if (results == 0)
+        {
+            Utilities.OutputChatLine(string.Format(Loc.Localize("NoVendorsFound", "No vendors found for \"{0}\""), args));
+        }
     }
 
     private void OnOpenConfigUi()
