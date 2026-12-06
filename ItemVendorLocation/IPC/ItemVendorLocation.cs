@@ -124,7 +124,8 @@ public class ItemVendorLocationIpc : IDisposable
     /// <remarks>
     /// 🔴 <b>IPC 端點跑在呼叫端的執行緒上</b>，所以這裡只做純資料查詢（不碰原生指標、不碰 UIState）：
     /// <c>_itemDataMap</c>／<c>_npcLocations</c> 在 <c>ItemLookup</c> 建構子裡一次建好、之後只讀不寫，而 IPC 是在它建好之後才註冊的；
-    /// <c>ItemInfo.NpcInfos</c> 也不會被改——套用篩選的 <c>EntryPoint.ContextMenuCallback</c> 先複製一份再 <c>RemoveAll</c>。
+    /// <c>ItemInfo.NpcInfos</c> 也不會被改——套用篩選的 <c>EntryPoint.ContextMenuCallback</c> 先複製一份再 <c>RemoveAll</c>，
+    /// 提示視窗與幻象櫃挑軍隊補給官走 <c>Utilities.PickOwnGcVendor</c>（只挑不改）。
     /// 🔴 <b>那個複製是這個端點的執行緒安全前提</b>，不要改回共用同一個 List。
     /// Lumina 的表快取是 FrozenDictionary／ConcurrentDictionary，讀取本身安全。
     /// </remarks>

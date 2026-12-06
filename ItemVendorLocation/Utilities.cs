@@ -379,6 +379,45 @@ internal class Utilities
     private static NpcInfo? FirstWithCost(List<NpcInfo> npcInfos)
         => npcInfos.FirstOrDefault(i => i.Costs is { Count: > 0 });
 
+    /// <summary>
+    /// 軍票道具該顯示哪一家補給官：自己軍隊的（或不是補給官的商人）優先，沒有就退回任一有代價的。
+    /// </summary>
+    /// <remarks>
+    /// 🔴 只挑不改：<paramref name="npcInfos"/> 是索引的核心清單，IPC 端點與右鍵結果都從它讀（可能在別的執行緒上）。
+    /// </remarks>
+    internal static unsafe NpcInfo? PickOwnGcVendor(List<NpcInfo> npcInfos)
+    {
+        var playerGc = UIState.Instance()->PlayerState.GrandCompany;
+        _ = Dictionaries.GcVendorIdMap.TryGetValue(playerGc, out var ownVendorId);
+        foreach (var info in npcInfos)
+        {
+            if (info.Costs is not { Count: > 0 })
+            {
+                continue;
+            }
+
+            if (info.Id == ownVendorId || !IsGcVendor(info.Id))
+            {
+                return info;
+            }
+        }
+
+        return FirstWithCost(npcInfos);
+    }
+
+    private static bool IsGcVendor(uint npcId)
+    {
+        foreach (var vendorId in Dictionaries.GcVendorIdMap.Values)
+        {
+            if (vendorId != 0 && vendorId == npcId)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static string NoVendorToolTip => $"{ShopSellingPriceLabel}: {Loc.Localize("NoVendor", "None")}";
 
     /// <remarks>每影格呼叫：商店資料可能沒有 NPC 或價格，這時顯示「無」，不擲例外。</remarks>
@@ -403,16 +442,7 @@ internal class Utilities
                 var costStr = info.Costs[0].Item1.ToString();
                 return $"{ShopSellingPriceLabel}: {costStr}";
             case ItemType.GcShop:
-                var npcInfos = itemInfo.NpcInfos;
-                var playerGC = UIState.Instance()->PlayerState.GrandCompany;
-                var otherGcVendorIds = Dictionaries.GcVendorIdMap.Values.Where(i => i != Dictionaries.GcVendorIdMap[playerGC]);
-                // Only remove items if doing so doesn't remove all the results
-                if (npcInfos.Any(i => !otherGcVendorIds.Contains(i.Id)))
-                {
-                    _ = npcInfos.RemoveAll(i => otherGcVendorIds.Contains(i.Id));
-                }
-
-                info = FirstWithCost(npcInfos);
+                info = PickOwnGcVendor(itemInfo.NpcInfos);
                 if (info == null)
                 {
                     return NoVendorToolTip;
