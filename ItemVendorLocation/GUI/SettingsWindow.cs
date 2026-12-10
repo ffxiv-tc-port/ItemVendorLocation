@@ -21,7 +21,13 @@ public class SettingsWindow : Window
         RespectCloseHotkey = true;
 
         SizeCondition = ImGuiCond.FirstUseEver;
-        Size = new Vector2(740, 200);
+    }
+
+    // 只在第一次開啟時套用（FirstUseEver）；在 PreDraw 算才拿得到當下字級。
+    public override void PreDraw()
+    {
+        Size = UiScale.WindowSize(740, 200);
+        base.PreDraw();
     }
 
     // 調色盤是畫在彈出視窗裡的，所以呼叫端拿不到對應的 ImGui item，
@@ -121,7 +127,7 @@ public class SettingsWindow : Window
         var highlightColorNames = HighlightColorNames;
         var highlightColorValues = HighlightColorValues;
         var selectedHighlightColor = Array.IndexOf(highlightColorValues, Service.Configuration.HighlightColor);
-        ImGui.SetNextItemWidth(150f);
+        ImGui.SetNextItemWidth(UiScale.Px(150f));
         if (ImGui.Combo(Loc.Localize("HighlightColor", "Highlight Color"), ref selectedHighlightColor, highlightColorNames, highlightColorNames.Length))
         {
             Service.Configuration.HighlightColor = (ObjectHighlightColor)selectedHighlightColor;
@@ -144,7 +150,7 @@ frame, and I'm not willing to add another loop per frame for this use case which
         ImGui.SameLine();
         // this part seems dumb to me, but it works
         var selectedShopHighlightColor = Service.Configuration.ShopHighlightColor;
-        ImGui.SetNextItemWidth(150f);
+        ImGui.SetNextItemWidth(UiScale.Px(150f));
         selectedShopHighlightColor = ImGuiComponents.ColorPickerWithPalette(1, Loc.Localize("HighlightColor", "Highlight Color"), selectedShopHighlightColor, ImGuiColorEditFlags.NoAlpha);
         if (selectedShopHighlightColor != Service.Configuration.ShopHighlightColor)
         {
@@ -159,7 +165,7 @@ frame, and I'm not willing to add another loop per frame for this use case which
             Service.Configuration.Save();
         }
 
-        ImGui.SetNextItemWidth(200f);
+        ImGui.SetNextItemWidth(UiScale.Px(200f));
         int maxSearchResults = Service.Configuration.MaxSearchResults;
         if (ImGui.InputInt(Loc.Localize("MaxSearchResults", "Max Search Results"), ref maxSearchResults))
         {
@@ -177,7 +183,7 @@ Max allowable is 50."));
         var resultsViewTypeNames = ResultsViewTypeNames;
         var resultsViewTypeValues = ResultsViewTypeValues;
         var selectedResultsViewType = Array.IndexOf(resultsViewTypeValues, Service.Configuration.ResultsViewType);
-        ImGui.SetNextItemWidth(200f);
+        ImGui.SetNextItemWidth(UiScale.Px(200f));
         if (ImGui.Combo(Loc.Localize("ResultsViewType", "Results View Type"), ref selectedResultsViewType, resultsViewTypeNames, resultsViewTypeNames.Length))
         {
             Service.Configuration.ResultsViewType = resultsViewTypeValues[selectedResultsViewType];
@@ -192,7 +198,7 @@ Multiple will display the results in a popup window. If you leave it as this the
 
         var uiColors = _uiColors ??= Service.DataManager.GetExcelSheet<UIColor>().DistinctBy(i => i.ClassicFF).ToList();
         int npcNameChatColor = Service.Configuration.NPCNameChatColor;
-        ImGui.SetNextItemWidth(200f);
+        ImGui.SetNextItemWidth(UiScale.Px(200f));
         // my lame way to allow selection of colors as defined in the UIColor sheet
         if (ImGui.BeginCombo(Loc.Localize("NPCNameTextColor", "NPC Name Text Color"), ""))
         {
@@ -225,7 +231,7 @@ Multiple will display the results in a popup window. If you leave it as this the
         var keyNames = _keyNames ??= [.. Service.KeyState.GetValidVirtualKeys().Select(i => i.GetFancyName()).Prepend("None")];
         var keyValues = _keyValues ??= [.. Service.KeyState.GetValidVirtualKeys().Prepend(VirtualKey.NO_KEY)];
         var selectedKey = Array.IndexOf(keyValues, Service.Configuration.SearchDisplayModifier);
-        ImGui.SetNextItemWidth(200f);
+        ImGui.SetNextItemWidth(UiScale.Px(200f));
         if (ImGui.Combo(Loc.Localize("ResultsViewTypeModifier", "Results View Type Modifier"), ref selectedKey, keyNames, keyNames.Length))
         {
             Service.Configuration.SearchDisplayModifier = keyValues[selectedKey];

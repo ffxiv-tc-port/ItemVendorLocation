@@ -25,11 +25,17 @@ public class VendorResultsWindow : Window
 
     public VendorResultsWindow() : base(Loc.Localize("VendorResultsWindowTitle", "Item Vendor Location"))
     {
+    }
+
+    // 最小尺寸依字級算：字放大時表格欄位不會被擠到看不見；在 PreDraw 算才拿得到當下字級。
+    public override void PreDraw()
+    {
         SizeConstraints = new WindowSizeConstraints()
         {
-            MinimumSize = new(409, 120),
+            MinimumSize = UiScale.WindowSize(409, 120),
             MaximumSize = new(-1, -1),
         };
+        base.PreDraw();
     }
 
     private void DrawTableRow(NpcInfo npcInfo, string shopName, NpcLocation location, string costStr)
