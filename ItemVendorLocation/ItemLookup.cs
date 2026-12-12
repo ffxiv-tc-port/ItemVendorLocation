@@ -49,6 +49,8 @@ public partial class ItemLookup
 
     private readonly Dictionary<uint, ItemInfo> _itemDataMap = new();
     private readonly Dictionary<uint, NpcLocation> _npcLocations = new();
+    // 一個區域分好幾張圖（樓層、分區）時，Level 表在該區域列出的 NPC 位置與所在地圖。
+    private readonly Dictionary<uint, List<(float X, float Y, float Z, Map Map)>> _subMapNpcs = new();
 
     private readonly EventHandlerType[] _eventHandlerTypes;
 
@@ -490,12 +492,51 @@ public partial class ItemLookup
                 }
 
 
-                // 找不到就是 null，NpcLocation 退回區域預設地圖。
-                Map? map = GetMapByIndex().TryGetValue((sTerritoryType.RowId, (int)resident.Value.Map), out var found) ? found : null;
+                var position = instanceObject.Transform.Translation;
+                // 多圖區域以最近的 Level NPC 為準（ENpcResident.Map 在這類區域常指錯圖）；其餘區域照舊，找不到是 null＝退回區域預設地圖。
+                var map = FindSubMap(sTerritoryType.RowId, position.X, position.Y, position.Z)
+                          ?? (GetMapByIndex().TryGetValue((sTerritoryType.RowId, (int)resident.Value.Map), out var found) ? found : null);
 
-                _npcLocations.Add(npcRowId, new(instanceObject.Transform.Translation.X, instanceObject.Transform.Translation.Z, sTerritoryType, map));
+                _npcLocations.Add(npcRowId, new(position.X, position.Z, sTerritoryType, map));
             }
         }
+    }
+
+    // 「多圖區域」＝MapIndex > 0 的 Map 有兩張以上；只收 Map 確實屬於該區域的 Level 列。
+    private void BuildSubMapNpcs()
+    {
+        _subMapNpcs.Clear();
+        var territories = _maps.Where(map => map.MapIndex > 0)
+                               .GroupBy(map => map.TerritoryType.RowId)
+                               .Where(maps => maps.Count() > 1)
+                               .Select(maps => maps.Key)
+                               .ToHashSet();
+
+        foreach (var level in Service.DataManager.GetExcelSheet<Level>().Where(i => i.Type == 8 && territories.Contains(i.Territory.RowId)))
+        {
+            if (level.Map.ValueNullable is not { } map || map.TerritoryType.RowId != level.Territory.RowId)
+            {
+                continue;
+            }
+
+            if (!_subMapNpcs.TryGetValue(level.Territory.RowId, out var npcs))
+            {
+                _subMapNpcs[level.Territory.RowId] = npcs = new();
+            }
+
+            npcs.Add((level.X, level.Y, level.Z, map));
+        }
+    }
+
+    // 同一張圖上的 NPC 彼此最近；不是多圖區域回 null。
+    private Map? FindSubMap(uint territoryId, float x, float y, float z)
+    {
+        if (!_subMapNpcs.TryGetValue(territoryId, out var npcs) || npcs.Count == 0)
+        {
+            return null;
+        }
+
+        return npcs.MinBy(npc => ((npc.X - x) * (npc.X - x)) + ((npc.Y - y) * (npc.Y - y)) + ((npc.Z - z) * (npc.Z - z))).Map;
     }
 
     // https://github.com/ufx/GarlandTools/blob/3b3475bca6f95c800d2454f2c09a3f1eea0a8e4e/Garland.Data/Modules/Territories.cs
@@ -505,6 +546,8 @@ public partial class ItemLookup
     private void BuildNpcLocation()
 #endif
     {
+        BuildSubMapNpcs();
+
         HashSet<uint> addedAetheryte = new();
         var aetheryteSheet = Service.DataManager.GetExcelSheet<Aetheryte>();
         foreach (var territory in aetheryteSheet!.Where(i => i.Territory.IsValid && i.Territory.RowId != 1).Select(i => i.Territory.Value))
@@ -562,7 +605,7 @@ public partial class ItemLookup
                 continue;
             }
 
-            _npcLocations.Add(level.Object.RowId, new(level.X, level.Z, level.Territory.Value));
+            _npcLocations.Add(level.Object.RowId, new(level.X, level.Z, level.Territory.Value, FindSubMap(level.Territory.RowId, level.X, level.Y, level.Z)));
         }
 
         // housing vendors
