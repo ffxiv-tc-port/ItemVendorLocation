@@ -12,10 +12,10 @@ internal class Service
     internal static EntryPoint Plugin { get; set; } = null!;
     internal static VendorResultsWindow VendorResultsUi { get; set; } = null!;
     internal static SettingsWindow SettingsUi { get; set; } = null!;
-    internal static ItemSearchWindow ItemSearchUi { get; set; } = null!;
     internal static PluginConfiguration Configuration { get; set; } = null!;
     internal static ChatTwoIPC ChatTwoIpc { get; set; } = null!;
     internal static ItemVendorLocationIpc ItemVendorLocationIpc{ get; set; } = null!;
+    internal static LifestreamIpc LifestreamIpc { get; set; } = null!;
     internal static HighlightObject HighlightObject { get; set; } = null!;
     internal static HighlightMenus HighlightMenus { get; set; } = null!;
 

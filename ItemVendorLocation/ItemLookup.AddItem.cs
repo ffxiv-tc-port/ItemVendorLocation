@@ -21,17 +21,40 @@ public partial class ItemLookup
             for (var i = 0; i < entry.ReceiveItems.Count; i++)
             {
                 var item = entry.ReceiveItems[i].Item.Value;
-                var costs = (from e in entry.ItemCosts where e.ItemCost.IsValid && e.ItemCost.Value.Name != string.Empty select new Tuple<uint, string>(e.CurrencyCost, Utilities.ConvertCurrency(e.ItemCost.Value.RowId, specialShop).Name.ExtractText())).ToList();
+                var costs = new List<Tuple<uint, string>>();
+                foreach (var e in entry.ItemCosts)
+                {
+                    if (e.ItemCost.IsValid && e.ItemCost.Value.Name != string.Empty)
+                    {
+                        costs.Add(new Tuple<uint, string>(e.CurrencyCost, Utilities.CurrencyDisplayName(e.ItemCost.Value.RowId, specialShop)));
+                    }
+                }
 
                 var achievementDescription = "";
                 if (type == ItemType.Achievement)
                 {
-                    achievementDescription = _achievements.Where(i => i.Item.Value.RowId == item.RowId).Select(i => i.Description).First().ExtractText();
+                    achievementDescription = GetAchievementDescription(item.RowId);
                 }
 
-                AddItem_Internal(item.RowId, item.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(), shop, costs, _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null, type, achievementDescription, entry.Category.First().RowId);
+                AddItem_Internal(item.RowId, item.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(), shop, costs, _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null, type, achievementDescription, entry.Category[0].RowId,
+                                 shopId: specialShop.RowId, shopSheetName: ShopSheets.SpecialShop);
             }
         }
+    }
+
+    // 獨立成方法：lambda 捕獲迴圈裡的 item 時，閉包會在每一筆商品都配置，即使不是成就商店。
+    // 找不到對應成就回空字串（改版刪掉或改了成就列時只少說明，不擲例外）。
+    private string GetAchievementDescription(uint itemRowId)
+    {
+        foreach (var achievement in _achievements)
+        {
+            if (achievement.Item.RowId == itemRowId)
+            {
+                return achievement.Description.ExtractText();
+            }
+        }
+
+        return string.Empty;
     }
 
     private void AddGilShopItem(GilShop gilShop, ENpcBase npcBase, ENpcResident resident, string shop = null)
@@ -50,7 +73,8 @@ public partial class ItemLookup
                 AddItem_Internal(item.Value.Item.Value.RowId, item.Value.Item.Value.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(),
                                  shop != null ? $"{shop}\n{gilShop.Name}" : gilShop.Name.ExtractText(),
                                  new() { new(item.Value.Item.Value.PriceMid, _gil.Name.ExtractText()) },
-                                 _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null, ItemType.GilShop);
+                                 _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null, ItemType.GilShop,
+                                 shopId: gilShop.RowId, shopSheetName: ShopSheets.GilShop);
             }
             catch (Exception)
             {
@@ -84,7 +108,8 @@ public partial class ItemLookup
 
                     AddItem_Internal(item.Value.Item.Value.RowId, item.Value.Item.Value.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(), null,
                                      new() { new(item.Value.CostGCSeals, seal.Name.ExtractText()) },
-                                     _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null, ItemType.GcShop);
+                                     _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null, ItemType.GcShop,
+                                     shopId: gcId.RowId, shopSheetName: ShopSheets.GcShop);
                 }
                 catch (Exception)
                 {
@@ -138,8 +163,9 @@ public partial class ItemLookup
 
             var cost = shop.ItemData[i].Cost;
 
-            AddItem_Internal(item.Value.RowId, item.Value.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(), null, new() { new(cost, _fccName.Text.ExtractText()) },
-                             _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null, ItemType.FcShop);
+            AddItem_Internal(item.Value.RowId, item.Value.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(), null, new() { new(cost, _fccName) },
+                             _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null, ItemType.FcShop,
+                             shopId: shop.RowId, shopSheetName: ShopSheets.FccShop);
         }
     }
 
@@ -260,7 +286,8 @@ public partial class ItemLookup
                                          new(rewardItem.RewardHigh, $"{exchangeItem.Item.Value.Name} min collectability of {refine.HighCollectability}"),
                                      }, /* Will build cost later*/
                                      _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null,
-                                     ItemType.CollectableExchange /*Yes this is special shop*/);
+                                     ItemType.CollectableExchange /*Yes this is special shop*/,
+                                     shopId: shop.RowId, shopSheetName: ShopSheets.CollectablesShop);
                 }
                 catch
                 {
@@ -303,9 +330,11 @@ public partial class ItemLookup
                 break;
             }
 
+            // 每個獎勵道具各給一份：之後 AddQuestRewardCost 會對各自的清單 AddRange，共用一份會被加兩次。
             AddItem_Internal(rewardItem.RowId, rewardItem.Value.Name.ExtractText(), npcBase.RowId, resident.Singular.ExtractText(), "",
-                             cost, _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null,
-                             ItemType.QuestReward);
+                             [.. cost], _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null,
+                             ItemType.QuestReward,
+                             shopId: questReward.RowId, shopSheetName: ShopSheets.QuestClassJobReward);
         }
     }
 
@@ -325,21 +354,6 @@ public partial class ItemLookup
             }
 
             AddItemCost(rewardItem.RowId, npcBase.RowId, cost);
-        }
-    }
-
-
-    private void AddAchievementItem()
-    {
-        for (var i = 1006004u; i <= 1006006; i++)
-        {
-            var npcBase = _eNpcBases.GetRow(i);
-            var resident = _eNpcResidents.GetRow(i);
-
-            for (var j = 1769898u; j <= 1769906; j++)
-            {
-                AddSpecialItem(_specialShops.GetRow(j), npcBase, resident, ItemType.Achievement);
-            }
         }
     }
 
@@ -366,15 +380,23 @@ public partial class ItemLookup
         result.Costs.AddRange(cost);
     }
 
+    /// <param name="shopId">
+    /// 這件東西是從哪一列商店資料掃出來的;<c>0</c> ＝ 拿不到。
+    /// 🔴 各張商店表的列號會互撞,所以一定要配 <paramref name="shopSheetName"/> 一起看。
+    /// </param>
+    /// <param name="shopSheetName">
+    /// <paramref name="shopId"/> 屬於哪一張表,值域見 <see cref="Models.ShopSheets"/>。
+    /// </param>
     private void AddItem_Internal(uint itemId, string itemName, uint npcId, string npcName, string? shopName, List<Tuple<uint, string>> cost, NpcLocation npcLocation,
                                   ItemType type,
-                                  string achievementDesc = "", uint categoryId = 0)
+                                  string achievementDesc = "", uint categoryId = 0,
+                                  uint shopId = 0, string? shopSheetName = null)
     {
-        if (itemId == 0)
+        if (itemId == 0 || Dictionaries.KnownNonVendorNpcIds.Contains(npcId))
         {
             return;
         }
-        
+
         if (Service.ClientState.ClientLanguage != ClientLanguage.Japanese && shopName == "アイテムの購入")
             shopName = string.Empty;
 
@@ -384,7 +406,7 @@ public partial class ItemLookup
             {
                 Id = itemId,
                 Name = itemName,
-                NpcInfos = new() { new() { Id = npcId, Location = npcLocation, Costs = cost, Name = npcName, ShopName = shopName } },
+                NpcInfos = new() { new() { Id = npcId, Location = npcLocation, Costs = cost, Name = npcName, ShopName = shopName, ShopId = shopId, ShopSheetName = shopSheetName } },
                 Type = type,
                 AchievementDescription = achievementDesc,
                 SpecialShopCategory = categoryId,
@@ -398,7 +420,7 @@ public partial class ItemLookup
             {
                 Id = itemId,
                 Name = itemName,
-                NpcInfos = new() { new() { Id = npcId, Location = npcLocation, Costs = cost, Name = npcName, ShopName = shopName } },
+                NpcInfos = new() { new() { Id = npcId, Location = npcLocation, Costs = cost, Name = npcName, ShopName = shopName, ShopId = shopId, ShopSheetName = shopSheetName } },
                 Type = type,
                 AchievementDescription = achievementDesc,
                 SpecialShopCategory = categoryId,
@@ -411,9 +433,23 @@ public partial class ItemLookup
             itemInfo.AchievementDescription = achievementDesc;
         }
 
-        if (itemInfo.NpcInfos.Find(j => j.Id == npcId) == null)
+        if (!ContainsNpc(itemInfo.NpcInfos, npcId))
         {
-            itemInfo.NpcInfos.Add(new() { Id = npcId, Location = npcLocation, Name = npcName, Costs = cost, ShopName = shopName });
+            itemInfo.NpcInfos.Add(new() { Id = npcId, Location = npcLocation, Name = npcName, Costs = cost, ShopName = shopName, ShopId = shopId, ShopSheetName = shopSheetName });
         }
+    }
+
+    // 同 npcInfos.Find(j => j.Id == npcId) != null；寫成迴圈免得每次呼叫 AddItem_Internal 都配置閉包。
+    private static bool ContainsNpc(List<NpcInfo> npcInfos, uint npcId)
+    {
+        foreach (var info in npcInfos)
+        {
+            if (info.Id == npcId)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

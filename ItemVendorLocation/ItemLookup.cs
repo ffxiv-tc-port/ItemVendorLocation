@@ -45,10 +45,12 @@ public partial class ItemLookup
 
     private readonly Item _gil;
     private readonly List<Item> _gcSeal;
-    private readonly Addon _fccName;
+    private readonly string _fccName;
 
     private readonly Dictionary<uint, ItemInfo> _itemDataMap = new();
     private readonly Dictionary<uint, NpcLocation> _npcLocations = new();
+    // 一個區域分好幾張圖（樓層、分區）時，Level 表在該區域列出的 NPC 位置與所在地圖。
+    private readonly Dictionary<uint, List<(float X, float Y, float Z, Map Map)>> _subMapNpcs = new();
 
     private readonly EventHandlerType[] _eventHandlerTypes;
 
@@ -83,14 +85,22 @@ public partial class ItemLookup
         _topicSelects = Service.DataManager.GetExcelSheet<TopicSelect>();
         _tomestoneConvert = Service.DataManager.GetExcelSheet<TomestoneConvert>();
 
-        _fccName = Service.DataManager.GetExcelSheet<Addon>().GetRow(102233);
+        _fccName = Service.DataManager.GetExcelSheet<Addon>().GetRowOrDefault(102233)?.Text.ExtractText() ?? string.Empty;
         _gil = _items.GetRow(1);
         _gcSeal = _items.Where(i => i.RowId is >= 20 and <= 22).Select(i => i).ToList();
 
+        // 建表任何一步對不上台服資料時只少那一部分、記 Information，不讓建構子擲例外（＝整個插件不載入）。
         BuildNpcLocation();
-        ApplyNpcLocationCorrections();
+        try
+        {
+            ApplyNpcLocationCorrections();
+        }
+        catch (Exception ex)
+        {
+            Service.PluginLog.Information(ex, "NPC 位置修正表套用到一半失敗，其餘修正略過（多半是遊戲改版後某個區域列不存在）。");
+        }
+
         BuildVendors();
-        AddAchievementItem();
 #if DEBUG
         Dictionary<string, uint> noLocationNpcs = new();
         foreach (var items in _itemDataMap)
@@ -141,11 +151,29 @@ public partial class ItemLookup
     }
 #endif
 
+    private const int MaxReportedVendorFailures = 10;
+
     private void BuildVendors()
     {
+        var failures = 0;
         foreach (var npcBase in _eNpcBases)
         {
-            BuildVendorInfo(npcBase);
+            try
+            {
+                BuildVendorInfo(npcBase);
+            }
+            catch (Exception ex)
+            {
+                if (++failures <= MaxReportedVendorFailures)
+                {
+                    Service.PluginLog.Information(ex, $"商人 {npcBase.RowId} 的商店資料讀不完整，這個商人只列出已讀到的部分。");
+                }
+            }
+        }
+
+        if (failures > MaxReportedVendorFailures)
+        {
+            Service.PluginLog.Information($"共有 {failures} 個商人的商店資料讀不完整（只列出前 {MaxReportedVendorFailures} 個的詳情）。");
         }
     }
 
@@ -176,8 +204,9 @@ public partial class ItemLookup
             return;
         }
 
-        foreach (var npcData in npcBase.ENpcData.Select(x => x.RowId))
+        foreach (var npcDataRef in npcBase.ENpcData)
         {
+            var npcData = npcDataRef.RowId;
             if (npcData == 0)
             {
                 break;
@@ -260,6 +289,10 @@ public partial class ItemLookup
                                          new(scriptArgs[4], _items.GetRow(28).Name.ExtractText()),
                                      },
                                      _npcLocations.TryGetValue(npcBase.RowId, out var value) ? value : null,
+                                     // 🔴 這條路徑是從 CustomTalk 的 script 參數硬讀出來的,
+                                     //    手上只有 CustomTalk 的列號,沒有任何商店表的列可以給。
+                                     //    所以 shopId 刻意留 0(＝「拿不到」),不要拿 CustomTalk 的列號
+                                     //    去充數 —— 消費端會拿它去查 SpecialShop 表,查到的是別人。
                                      ItemType.SpecialShop);
                     continue;
                 }
@@ -363,7 +396,7 @@ public partial class ItemLookup
                 continue;
             }
 
-            var match = npcBase.Value.ENpcData.Any(data => _eventHandlerTypes.Any(i => MatchEventHandlerType(data.RowId, i)));
+            var match = HasKnownEventHandler(npcBase.Value);
 
             if (!match)
             {
@@ -383,6 +416,26 @@ public partial class ItemLookup
         }
     }
 #endif
+
+    private Dictionary<(uint Territory, int MapIndex), Map>? _mapByIndex;
+
+    // （區域, 地圖索引）→ 表中第一張符合的 Map（TryAdd 保留先到的＝原本逐列掃描取第一筆的語意）；每個 NPC 不必再整張表掃一遍。
+    // 索引以 int 比（MapIndex 是 sbyte、ENpcResident.Map 是無號，原本的 == 也是提升成 int 比）。
+    private Dictionary<(uint Territory, int MapIndex), Map> GetMapByIndex()
+    {
+        if (_mapByIndex != null)
+        {
+            return _mapByIndex;
+        }
+
+        var maps = new Dictionary<(uint, int), Map>();
+        foreach (var map in _maps)
+        {
+            _ = maps.TryAdd((map.TerritoryType.RowId, (int)map.MapIndex), map);
+        }
+
+        return _mapByIndex = maps;
+    }
 
     public void ParseLgbFile(LgbFile lgbFile, TerritoryType sTerritoryType, uint? npcId = null)
     {
@@ -431,25 +484,58 @@ public partial class ItemLookup
                     continue;
                 }
 
-                var match = npcBase.Value.ENpcData.Any(data => _eventHandlerTypes.Any(i => MatchEventHandlerType(data.RowId, i)));
+                var match = HasKnownEventHandler(npcBase.Value);
                 if (!match)
                 {
                     continue;
                 }
 
 
-                var mapId = resident.Value.Map;
-                try
-                {
-                    var map = _maps.First(i => i.TerritoryType.RowId == sTerritoryType.RowId && i.MapIndex == mapId);
-                    _npcLocations.Add(npcRowId, new(instanceObject.Transform.Translation.X, instanceObject.Transform.Translation.Z, sTerritoryType, map.RowId));
-                }
-                catch (InvalidOperationException)
-                {
-                    _npcLocations.Add(npcRowId, new(instanceObject.Transform.Translation.X, instanceObject.Transform.Translation.Z, sTerritoryType));
-                }
+                var position = instanceObject.Transform.Translation;
+                // 多圖區域以最近的 Level NPC 為準（ENpcResident.Map 在這類區域常指錯圖）；其餘區域照舊，找不到是 null＝退回區域預設地圖。
+                var map = FindSubMap(sTerritoryType.RowId, position.X, position.Y, position.Z)
+                          ?? (GetMapByIndex().TryGetValue((sTerritoryType.RowId, (int)resident.Value.Map), out var found) ? found : null);
+
+                _npcLocations.Add(npcRowId, new(position.X, position.Z, sTerritoryType, map));
             }
         }
+    }
+
+    // 「多圖區域」＝MapIndex > 0 的 Map 有兩張以上；只收 Map 確實屬於該區域的 Level 列。
+    private void BuildSubMapNpcs()
+    {
+        _subMapNpcs.Clear();
+        var territories = _maps.Where(map => map.MapIndex > 0)
+                               .GroupBy(map => map.TerritoryType.RowId)
+                               .Where(maps => maps.Count() > 1)
+                               .Select(maps => maps.Key)
+                               .ToHashSet();
+
+        foreach (var level in Service.DataManager.GetExcelSheet<Level>().Where(i => i.Type == 8 && territories.Contains(i.Territory.RowId)))
+        {
+            if (level.Map.ValueNullable is not { } map || map.TerritoryType.RowId != level.Territory.RowId)
+            {
+                continue;
+            }
+
+            if (!_subMapNpcs.TryGetValue(level.Territory.RowId, out var npcs))
+            {
+                _subMapNpcs[level.Territory.RowId] = npcs = new();
+            }
+
+            npcs.Add((level.X, level.Y, level.Z, map));
+        }
+    }
+
+    // 同一張圖上的 NPC 彼此最近；不是多圖區域回 null。
+    private Map? FindSubMap(uint territoryId, float x, float y, float z)
+    {
+        if (!_subMapNpcs.TryGetValue(territoryId, out var npcs))
+        {
+            return null;
+        }
+
+        return npcs.MinBy(npc => ((npc.X - x) * (npc.X - x)) + ((npc.Y - y) * (npc.Y - y)) + ((npc.Z - z) * (npc.Z - z))).Map;
     }
 
     // https://github.com/ufx/GarlandTools/blob/3b3475bca6f95c800d2454f2c09a3f1eea0a8e4e/Garland.Data/Modules/Territories.cs
@@ -459,6 +545,8 @@ public partial class ItemLookup
     private void BuildNpcLocation()
 #endif
     {
+        BuildSubMapNpcs();
+
         HashSet<uint> addedAetheryte = new();
         var aetheryteSheet = Service.DataManager.GetExcelSheet<Aetheryte>();
         foreach (var territory in aetheryteSheet!.Where(i => i.Territory.IsValid && i.Territory.RowId != 1).Select(i => i.Territory.Value))
@@ -509,25 +597,30 @@ public partial class ItemLookup
             {
                 continue;
             }
-            var match = npcBase.Value.ENpcData.Any(data => _eventHandlerTypes.Any(i => MatchEventHandlerType(data.RowId, i)));
+            var match = HasKnownEventHandler(npcBase.Value);
 
             if (!match)
             {
                 continue;
             }
 
-            _npcLocations.Add(level.Object.RowId, new(level.X, level.Z, level.Territory.Value));
+            _npcLocations.Add(level.Object.RowId, new(level.X, level.Z, level.Territory.Value, FindSubMap(level.Territory.RowId, level.X, level.Y, level.Z)));
         }
 
         // housing vendors
         var employmentNpcLists = Service.DataManager.GetSubrowExcelSheet<HousingEmploymentNpcList>();
-        var housingTerrotry = _territoryType.GetRow(282);
+        if (_territoryType.GetRowOrDefault(282) is not { } housingTerrotry)
+        {
+            Service.PluginLog.Information("TerritoryType 282 不存在，房屋雇員商人不標地點。");
+            return;
+        }
 
         foreach (var npc in employmentNpcLists)
         {
             foreach (var id in npc.Select(x => x.MaleENpcBase).Where(i => i.RowId != 0))
             {
-                _npcLocations.Add(id.RowId, new(0, 0, housingTerrotry));
+                // 同一個 NPC 可能已由 LGB／Level 加過；先到的留著。
+                _ = _npcLocations.TryAdd(id.RowId, new(0, 0, housingTerrotry));
             }
         }
     }
@@ -558,6 +651,24 @@ public partial class ItemLookup
     private static bool MatchEventHandlerType(uint data, EventHandlerType type)
     {
         return (data >> 16) == (uint)type;
+    }
+
+    // 同 ENpcData.Any(data => _eventHandlerTypes.Any(i => MatchEventHandlerType(data.RowId, i)))；
+    // 寫成迴圈是因為建表時每個 NPC 的每一格都會走一次，LINQ 版每格新建一個閉包＋委派。
+    private bool HasKnownEventHandler(ENpcBase npcBase)
+    {
+        foreach (var data in npcBase.ENpcData)
+        {
+            foreach (var type in _eventHandlerTypes)
+            {
+                if (MatchEventHandlerType(data.RowId, type))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     // https://github.com/SapphireServer/Sapphire/blob/a5c15f321f7e795ed7362ae15edaada99ca7d9be/src/world/Event/EventHandler.h#L48-L83

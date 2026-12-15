@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using CheapLoc;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Interface.Windowing;
@@ -10,8 +11,7 @@ using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using ItemVendorLocation.Models;
 using Lumina.Excel;
 using Lumina.Excel.Sheets;
-using ItemVendorLocation.XIVCommon;
-using ItemVendorLocation.XIVCommon.Functions.Tooltips;
+using ItemVendorLocation.IPC;
 using System.Threading.Tasks;
 using Dalamud.Game.Addon.Lifecycle;
 using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
@@ -38,11 +38,17 @@ public class EntryPoint : IDalamudPlugin
     public const string _commandName = "/pvendor";
 
     private readonly WindowSystem _windowSystem;
-    private readonly XivCommonBase _xivCommon;
     private readonly ExcelSheet<Item> _items;
+
+    // ItemDetail 字串陣列裡「商店販售價格」那一行的索引。
+    private const int ShopSellingPriceStringIndex = 63;
 
     // TODO: I'm keeping track of this in too many locations. It needs to be cleaned up.
     private static uint _currentItemId = 0;
+
+    // 目前的 NPC 描邊／商店染色是不是結果視窗設的：是＝關掉結果視窗就清；
+    // 聊天欄單筆結果（/pvendor 等）設的不隨關窗清，照舊等買到那件道具或被下一次查詢取代。換區域不清。
+    internal static volatile bool HighlightOwnedByResultsWindow;
 
     public EntryPoint(IDalamudPluginInterface pi)
     {
@@ -53,11 +59,9 @@ public class EntryPoint : IDalamudPlugin
         ItemLookup = new();
         Service.Plugin = this;
         Service.Configuration = pi.GetPluginConfig() as PluginConfiguration ?? new PluginConfiguration();
-        Service.ChatTwoIpc = new(pi);
-        Service.ChatTwoIpc.Enable();
-        Service.ItemVendorLocationIpc = new();
+        Service.Configuration.FixInvalidValues();
+        Service.LifestreamIpc = new();
 
-        _xivCommon = new();
         Service.HighlightObject = new();
         Service.HighlightMenus = new();
 
@@ -65,40 +69,59 @@ public class EntryPoint : IDalamudPlugin
         _windowSystem = new(typeof(EntryPoint).AssemblyQualifiedName);
         Service.SettingsUi = new();
         Service.VendorResultsUi = new();
-        Service.ItemSearchUi = new();
 
         _items = Service.DataManager.GetExcelSheet<Item>()!;
 
         _windowSystem.AddWindow(Service.VendorResultsUi);
         _windowSystem.AddWindow(Service.SettingsUi);
-        _windowSystem.AddWindow(Service.ItemSearchUi);
 
-        Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu += OnOpenChatTwoItemContextMenu;
-        _xivCommon.Functions.Tooltips.OnItemTooltip += Tooltips_OnOnItemTooltip;
         Service.ContextMenu.OnMenuOpened += ContextMenu_OnMenuOpened;
         Service.Interface.UiBuilder.Draw += _windowSystem.Draw;
         Service.Interface.UiBuilder.OpenConfigUi += OnOpenConfigUi;
         Service.GameInventory.InventoryChangedRaw += OnInventoryChanged;
 
         Service.AddonLifecycle.RegisterListener(AddonEvent.PreDraw, "MiragePrismPrismItemDetail", OnMiragePrismPrismItemDetailPreDraw);
+        Service.AddonLifecycle.RegisterListener(AddonEvent.PreRequestedUpdate, "ItemDetail", OnItemDetailPreRequestedUpdate);
 
         _ = Service.CommandManager.AddHandler(_commandName, new(OnCommand)
         {
-            HelpMessage = "Displays the Item Vendor Location config window",
+            HelpMessage = Loc.Localize("CommandHelpMessage", "Displays the Item Vendor Location config window"),
 
         });
+
+        // 對外的 IPC（ChatTwo 訂閱與自己的 4 個端點）放最後：別的插件不會在上面任何一步還沒做完時就呼叫進來。
+        Service.ChatTwoIpc = new(pi);
+        Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu += OnOpenChatTwoItemContextMenu;
+        Service.ChatTwoIpc.Enable();
+        Service.ItemVendorLocationIpc = new();
     }
 
     private void OnInventoryChanged(IReadOnlyCollection<InventoryEventArgs> events)
     {
         foreach (var e in events)
         {
-            if ((e.Type == GameInventoryEvent.Changed || e.Type == GameInventoryEvent.Added) && e.Item.ItemId == _currentItemId)
+            // 比 BaseItemId：ItemId 對 HQ 與收藏品帶偏移，而有些商店給的就是 HQ。
+            if ((e.Type == GameInventoryEvent.Changed || e.Type == GameInventoryEvent.Added) && e.Item.BaseItemId == _currentItemId)
             {
+                HighlightOwnedByResultsWindow = false;
                 Service.HighlightObject.ClearNpcInfo();
                 Service.HighlightMenus.ClearAllInfo();
             }
         }
+    }
+
+    /// <summary>結果視窗關閉時呼叫（框架執行緒）：描邊是視窗設的才清。</summary>
+    internal static void OnResultsWindowClosed()
+    {
+        if (!HighlightOwnedByResultsWindow)
+        {
+            return;
+        }
+
+        HighlightOwnedByResultsWindow = false;
+        _currentItemId = 0;
+        Service.HighlightObject.ClearNpcInfo();
+        Service.HighlightMenus.ClearAllInfo();
     }
 
     private static unsafe void OnMiragePrismPrismItemDetailPreDraw(AddonEvent type, AddonArgs args)
@@ -110,19 +133,51 @@ public class EntryPoint : IDalamudPlugin
             return;
         }
 
-        var textNode = componentNode->GetTextNodeById(2)->GetAsAtkTextNode();
-        var text = textNode->NodeText;
-        if (text.ToString().Contains("Shop Selling Price"))
+        // 🔴 `GetTextNodeById` 與 `GetAsAtkTextNode` 都是 [MemberFunction] 原生呼叫，不是受管理
+        // 轉型：id 2 的文字節點不存在時 GetTextNodeById 回 null，把 null 當 this 交進
+        // GetAsAtkTextNode 就是 AccessViolationException。這裡是每影格 PreDraw 路徑，
+        // 取不到節點就直接跳過這一幀（不寫 log —— 每幀路徑寫 log 會把整份 log 洗掉）。
+        var rawTextNode = componentNode->GetTextNodeById(2);
+        if (rawTextNode == null)
         {
             return;
         }
 
-        var uiModule = (UIModule*)Service.GameGui.GetUIModule().Address;
-        var agents = uiModule->GetAgentModule();
-        var agent = (AgentMiragePrismPrismItemDetail*)agents->GetAgentByInternalId(AgentId.MiragePrismPrismItemDetail);
+        // GetAsAtkTextNode() 同時是節點型別的檢查：型別不是 Text 時回 null。
+        var textNode = rawTextNode->GetAsAtkTextNode();
+        if (textNode == null)
+        {
+            return;
+        }
+
+        // 這個判斷是「本外掛已經附加過了嗎」的等冪守衛,不是在比對遊戲的文字——
+        // 附加內容由 Utilities.GetToolTipString 產生,開頭固定是 ShopSellingPriceLabel。
+        // 標籤在地化之後,守衛也必須換成同一個字串,否則每影格都會再附加一次。
+        // 直接比原始位元組：純文字在 SeString 裡就是原樣的 UTF-8，不必每幀解析 payload。
+        _shopSellingPriceLabelUtf8 ??= Encoding.UTF8.GetBytes(Utilities.ShopSellingPriceLabel);
+        if (textNode->NodeText.AsSpan().IndexOf(_shopSellingPriceLabelUtf8) >= 0)
+        {
+            return;
+        }
+
+        // 每影格 PreDraw 路徑：取不到就安靜跳過這一幀，不寫 log。
+        var agent = AgentMiragePrismPrismItemDetail.Instance();
+        if (agent == null)
+        {
+            return;
+        }
+
         var itemId = Utilities.CorrectItemId(agent->ItemId);
-        textNode->SetText($"{text}    {Utilities.GetToolTipString(itemId)}");
+        var suffix = new SeStringBuilder().AddText("    ").Append(Utilities.GetToolTipString(itemId)).BuiltString.Encode();
+        // 原文位元組原樣接上附加段：原文可能帶 payload，轉成 C# 字串再寫回會把它們變成 U+FFFD。
+        var original = textNode->NodeText.AsSpan();
+        var combined = new byte[original.Length + suffix.Length + 1];
+        original.CopyTo(combined);
+        suffix.CopyTo(combined.AsSpan(original.Length));
+        textNode->SetText((ReadOnlySpan<byte>)combined);
     }
+
+    private static byte[]? _shopSellingPriceLabelUtf8;
 
     private void ContextMenu_OnMenuOpened(IMenuOpenedArgs args)
     {
@@ -144,7 +199,7 @@ public class EntryPoint : IDalamudPlugin
             };
 
             if (isGlamour)
-                menuItem.Name = _buttonName + "(Glamour)";
+                menuItem.Name = _buttonName + Loc.Localize("GlamourSuffix", "(Glamour)");
             else
                 menuItem.Name = _buttonName;
 
@@ -157,7 +212,6 @@ public class EntryPoint : IDalamudPlugin
     {
         if (args.IsNullOrEmpty())
         {
-            //Service.ItemSearchUi.IsOpen = true;
             Service.SettingsUi.IsOpen = true;
             return;
         }
@@ -168,59 +222,78 @@ public class EntryPoint : IDalamudPlugin
             return;
         }
 
+        // 背景執行緒：沒人 await 這個 Task，例外只會在 GC 終結時記一行沒有插件名的 log ⇒ 在這裡接住並告訴使用者。
         _ = Task.Run(() =>
         {
-            if (_items.Any(i => string.Equals(i.Name.ExtractText(), args, StringComparison.OrdinalIgnoreCase)))
+            try
             {
-                foreach (var itemDetails in _items.Where(i => string.Equals(i.Name.ExtractText(), args, StringComparison.OrdinalIgnoreCase))
-                                                  .Select(item => ItemLookup.GetItemInfo(item.RowId)).Where(itemDetails => itemDetails != null))
-                {
-                    ShowSingleVendor(itemDetails!);
-                }
-
-                return;
+                SearchVendors(args);
             }
-
-            var items = _items.Where(i => i.Name.ExtractText().Contains(args, StringComparison.OrdinalIgnoreCase)).ToList();
-            switch (items.Count)
+            catch (Exception ex)
             {
-                case 0:
-                    Utilities.OutputChatLine($" No items found for \"{args}\"");
-                    return;
-                case > 20:
-                    Utilities.OutputChatLine("You may want to refine your search");
-                    break;
-            }
-
-            uint results = 0;
-            foreach (var item in items)
-            {
-                if (results == Service.Configuration.MaxSearchResults)
-                {
-                    Utilities.OutputChatLine($"Displayed {Service.Configuration.MaxSearchResults}/{items.Count} matches.");
-                    if (items.Count > Service.Configuration.MaxSearchResults)
-                    {
-                        Utilities.OutputChatLine("You may want to be more specific.");
-                    }
-
-                    break;
-                }
-
-                var itemDetails = ItemLookup.GetItemInfo(item.RowId);
-                if (itemDetails == null)
-                {
-                    continue;
-                }
-
-                results++;
-                ShowSingleVendor(itemDetails);
-            }
-
-            if (results == 0)
-            {
-                Utilities.OutputChatLine($"No vendors found for \"{args}\"");
+                Service.PluginLog.Error(ex, $"/pvendor 搜尋「{args}」失敗");
+                Utilities.OutputChatLine(Loc.Localize("SearchFailed", "Vendor search failed, see /xllog for details."));
             }
         });
+    }
+
+    private void SearchVendors(string args)
+    {
+        // 使用者照遊戲畫面打的名字可能是 Singular（台服有 20 列與 Name 不同），兩欄都認。
+        var wanted = ItemNameMatch.Normalize(args);
+        bool IsExactName(Item i) => string.Equals(ItemNameMatch.Normalize(i.Name.ExtractText()), wanted, StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(ItemNameMatch.Normalize(i.Singular.ExtractText()), wanted, StringComparison.OrdinalIgnoreCase);
+        var exact = wanted.Length == 0 ? [] : _items.Where(IsExactName).ToList();
+        if (exact.Count > 0)
+        {
+            foreach (var itemDetails in exact.Select(item => ItemLookup.GetItemInfo(item.RowId)).Where(itemDetails => itemDetails != null))
+            {
+                ShowSingleVendor(itemDetails!);
+            }
+
+            return;
+        }
+
+        var items = _items.Where(i => i.Name.ExtractText().Contains(args, StringComparison.OrdinalIgnoreCase)
+                                      || i.Singular.ExtractText().Contains(args, StringComparison.OrdinalIgnoreCase)).ToList();
+        switch (items.Count)
+        {
+            case 0:
+                Utilities.OutputChatLine(string.Format(Loc.Localize("NoItemsFound", " No items found for \"{0}\""), args));
+                return;
+            case > 20:
+                Utilities.OutputChatLine(Loc.Localize("RefineSearch", "You may want to refine your search"));
+                break;
+        }
+
+        uint results = 0;
+        foreach (var item in items)
+        {
+            if (results == Service.Configuration.MaxSearchResults)
+            {
+                Utilities.OutputChatLine(string.Format(Loc.Localize("DisplayedMatches", "Displayed {0}/{1} matches."), Service.Configuration.MaxSearchResults, items.Count));
+                if (items.Count > Service.Configuration.MaxSearchResults)
+                {
+                    Utilities.OutputChatLine(Loc.Localize("BeMoreSpecific", "You may want to be more specific."));
+                }
+
+                break;
+            }
+
+            var itemDetails = ItemLookup.GetItemInfo(item.RowId);
+            if (itemDetails == null)
+            {
+                continue;
+            }
+
+            results++;
+            ShowSingleVendor(itemDetails);
+        }
+
+        if (results == 0)
+        {
+            Utilities.OutputChatLine(string.Format(Loc.Localize("NoVendorsFound", "No vendors found for \"{0}\""), args));
+        }
     }
 
     private void OnOpenConfigUi()
@@ -242,53 +315,92 @@ public class EntryPoint : IDalamudPlugin
         }
     }
 
-    private unsafe void Tooltips_OnOnItemTooltip(ItemTooltip itemtooltip, ulong itemid)
+    private void OnItemDetailPreRequestedUpdate(AddonEvent type, AddonArgs args)
     {
-        var itemInfo = ItemLookup.GetItemInfo(Utilities.CorrectItemId((uint)itemid));
+        try
+        {
+            RewriteShopSellingPrice(args);
+        }
+        catch (Exception ex)
+        {
+            Service.PluginLog.Error(ex, "Exception in OnItemTooltip event");
+        }
+    }
+
+    /// <summary>
+    /// 在 ItemDetail 讀字串陣列之前，把「商店販售價格」那一格換成軍票／公會戰績等實際代價。
+    /// </summary>
+    /// <remarks>
+    /// 只寫第 <see cref="ShopSellingPriceStringIndex"/> 格；同一事件 CharacterPanelRefined 寫 7～62、PriceInsight 只動自己的節點，互不覆蓋。
+    /// 那一行沒有冒號（不可出售、部分季節道具）就不改。
+    /// </remarks>
+    private unsafe void RewriteShopSellingPrice(AddonArgs args)
+    {
+        if (args is not AddonRequestedUpdateArgs updateArgs || updateArgs.StringArrayData == nint.Zero)
+        {
+            return;
+        }
+
+        var itemInfo = ItemLookup.GetItemInfo(Utilities.CorrectItemId((uint)Service.GameGui.HoveredItem));
         if (itemInfo == null)
         {
             return;
         }
 
-        var origStr = itemtooltip[ItemTooltipString.ShopSellingPrice];
-        var colonIndex = origStr.TextValue.IndexOfAny(['：', ':']);
+        var stringArray = ((StringArrayData**)updateArgs.StringArrayData)[(int)StringArrayType.ItemDetail];
+        if (stringArray == null || stringArray->StringArray == null || stringArray->Size <= ShopSellingPriceStringIndex)
+        {
+            return;
+        }
 
+        var origPtr = stringArray->StringArray[ShopSellingPriceStringIndex];
+        if (!origPtr.HasValue)
+        {
+            return;
+        }
+
+        var origText = SeString.Parse(origPtr.AsSpan()).TextValue;
+        var colonIndex = origText.IndexOfAny(['：', ':']);
+        if (colonIndex == -1)
+        {
+            return;
+        }
+
+        string costStr;
         switch (itemInfo.Type)
         {
             case ItemType.GcShop:
-                var npcInfos = itemInfo.NpcInfos;
-                var playerGC = UIState.Instance()->PlayerState.GrandCompany;
-                var otherGcVendorIds = Dictionaries.GcVendorIdMap.Values.Where(i => i != Dictionaries.GcVendorIdMap[playerGC]);
-                // Only remove items if doing so doesn't remove all the results
-                if (npcInfos.Any(i => !otherGcVendorIds.Contains(i.Id)))
+                var gcVendor = Utilities.PickOwnGcVendor(itemInfo.NpcInfos);
+                if (gcVendor == null)
                 {
-                    _ = npcInfos.RemoveAll(i => otherGcVendorIds.Contains(i.Id));
+                    return;
                 }
 
-                var info = npcInfos.First();
-
-                var costStr = $"{info.Costs[0].Item2} x{info.Costs[0].Item1}";
-
-                itemtooltip[ItemTooltipString.ShopSellingPrice] = string.Concat(origStr.TextValue.AsSpan(0, colonIndex), ": ", costStr);
-                return;
+                costStr = $"{gcVendor.Costs[0].Item2} x{gcVendor.Costs[0].Item1}";
+                break;
             case ItemType.SpecialShop:
-                // Avoid modification for certain seasonal items with no Shop Selling Price line
-                if (colonIndex != -1)
+                costStr = Loc.Localize("SpecialVendor", "Special Vendor");
+                break;
+            case ItemType.FcShop:
+                var fcVendor = itemInfo.NpcInfos.FirstOrDefault(i => i.Costs is { Count: > 0 });
+                if (fcVendor == null)
                 {
-                    itemtooltip[ItemTooltipString.ShopSellingPrice] = string.Concat(origStr.TextValue.AsSpan(0, colonIndex), ": Special Vendor");
+                    return;
                 }
 
-                return;
-            case ItemType.FcShop:
-                info = itemInfo.NpcInfos.First();
-                costStr = $"FC Credits x{info.Costs[0].Item1}";
-                itemtooltip[ItemTooltipString.ShopSellingPrice] = string.Concat(origStr.TextValue.AsSpan(0, colonIndex), ": ", costStr);
-                return;
+                costStr = $"{Loc.Localize("FcCredits", "FC Credits")} x{fcVendor.Costs[0].Item1}";
+                break;
             case ItemType.CollectableExchange:
-                itemtooltip[ItemTooltipString.ShopSellingPrice] =
-                    string.Concat(origStr.TextValue.AsSpan(0, colonIndex), ": Collectables Exchange Reward");
+                costStr = Loc.Localize("CollectablesExchangeReward", "Collectables Exchange Reward");
+                break;
+            default:
                 return;
         }
+
+        SeString newStr = string.Concat(origText.AsSpan(0, colonIndex), ": ", costStr);
+        byte[] encoded = [.. newStr.Encode(), 0];
+        // suppressUpdates：ItemDetail 本來就要讀這份陣列，不要再排一次更新。
+        stringArray->SetValue(ShopSellingPriceStringIndex, encoded, false, true, true);
     }
 
     private static void ContextMenuCallback(ItemInfo itemInfo)
@@ -296,13 +408,18 @@ public class EntryPoint : IDalamudPlugin
         // filteredResults allows us to apply filters without modifying core data,
         // itemInfo is initialized once upon plugin load, so a filter would not
         // be able to be unchecked otherwise
+        //
+        // 🔴 NpcInfos 必須<b>複製</b>而不是共用同一個 List：ApplyFilters() 裡 FilterNoLocationNPCs 與 FilterGCResults
+        //    走的是 RemoveAll，共用參考時會把 _itemDataMap 裡的核心資料<b>永久刪掉</b>，取消勾選也救不回來。
+        // 🔴 這份複製同時是 IPC 端點 GetItemVendorsWorld 的執行緒安全前提
+        //    （它在呼叫端的執行緒上走訪同一條清單），不要改回共用。
         ItemInfo filteredResults = new()
         {
             AchievementDescription = itemInfo.AchievementDescription,
             Id = itemInfo.Id,
             Name = itemInfo.Name,
             Type = itemInfo.Type,
-            NpcInfos = itemInfo.NpcInfos,
+            NpcInfos = [.. itemInfo.NpcInfos],
             SpecialShopCategory = itemInfo.SpecialShopCategory,
         };
 
@@ -313,6 +430,8 @@ public class EntryPoint : IDalamudPlugin
 
     private static void ShowMultipleVendors(ItemInfo item)
     {
+        _currentItemId = item.Id;
+        HighlightOwnedByResultsWindow = true;
         Service.VendorResultsUi.SetItemToDisplay(item);
         Service.VendorResultsUi.IsOpen = true;
         Service.VendorResultsUi.Collapsed = false;
@@ -332,20 +451,32 @@ public class EntryPoint : IDalamudPlugin
         }
         catch (InvalidOperationException)
         {
-            _ = sb.AddText("No NPCs with a location could be found for ");
+            _ = sb.AddText(Loc.Localize("NoNpcLocationFound", "No NPCs with a location could be found for "));
             _ = sb.Append(SeString.CreateItemLink(item.Id, false));
             Utilities.OutputChatLine(sb.BuiltString);
             return;
         }
 
         _ = sb.Append(SeString.CreateItemLink(item.Id, false));
-        _ = sb.AddText(" can be purchased from ");
+        _ = sb.AddText(Loc.Localize("PurchasedFrom", " can be purchased from "));
         _ = sb.AddUiForeground(Service.Configuration.NPCNameChatColor);
         _ = sb.AddText(vendor.Name);
         _ = sb.AddUiForegroundOff();
-        _ = sb.AddText(" at ");
-        _ = sb.Append(SeString.CreateMapLink(vendor.Location.TerritoryType, vendor.Location.MapId, vendor.Location.MapX, vendor.Location.MapY));
+        _ = sb.AddText(Loc.Localize("PurchasedAt", " at "));
+        if (vendor.Location.TryGetMapCoordinates(out var mapX, out var mapY))
+        {
+            _ = sb.Append(SeString.CreateMapLink(vendor.Location.TerritoryType, vendor.Location.MapId, mapX, mapY));
+        }
+        else
+        {
+            var placeName = vendor.Location.TerritoryExcel.PlaceName.ValueNullable?.Name.ExtractText() ?? string.Empty;
+            _ = sb.AddText($"{placeName} ({Loc.Localize("NoMapCoordinates", "no map coordinates")})");
+        }
+
         Utilities.OutputChatLine(sb.BuiltString);
+        // 描邊與染色的結束點＝這件道具進了背包（OnInventoryChanged）；/pvendor 也走這裡，所以在這裡記下。
+        _currentItemId = item.Id;
+        HighlightOwnedByResultsWindow = false;
         Service.HighlightObject.SetNpcInfo([.. item.NpcInfos]);
         Service.HighlightMenus.SetNpcInfo([.. item.NpcInfos]);
         Service.HighlightMenus.SetItemInfo(item);
@@ -353,9 +484,10 @@ public class EntryPoint : IDalamudPlugin
 
     private static void ResultDisplayHandler(ItemInfo item)
     {
-        _currentItemId = item.Id;
         var viewType = Service.Configuration.ResultsViewType;
-        if (Service.Configuration.SearchDisplayModifier != VirtualKey.NO_KEY && Service.KeyState.GetRawValue(Service.Configuration.SearchDisplayModifier) == 1)
+        // NO_KEY 也算無效；對無效按鍵呼叫 GetRawValue 會擲例外。不在讀設定時清掉：找不到遊戲鍵盤狀態時每個鍵都算無效。
+        var modifier = Service.Configuration.SearchDisplayModifier;
+        if (Service.KeyState.IsVirtualKeyValid(modifier) && Service.KeyState.GetRawValue(modifier) == 1)
         {
             viewType = viewType == ResultsViewType.Single ? ResultsViewType.Multiple : ResultsViewType.Single;
         }
@@ -379,23 +511,41 @@ public class EntryPoint : IDalamudPlugin
             return;
         }
 
-        Service.AddonLifecycle.UnregisterListener(AddonEvent.PreDraw, "MiragePrismPrismItemDetail", OnMiragePrismPrismItemDetailPreDraw);
+        // 每一步各自隔離：前一步擲例外（例如 ChatTwo 已不在）不能讓後面的退訂與 IPC 註銷被跳過。
+        DisposeStep("ItemVendorLocationIpc", () => Service.ItemVendorLocationIpc.Dispose());
+        DisposeStep("ChatTwoIpc", () =>
+        {
+            Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu -= OnOpenChatTwoItemContextMenu;
+            Service.ChatTwoIpc.Disable();
+        });
+        DisposeStep("AddonLifecycle", () =>
+        {
+            Service.AddonLifecycle.UnregisterListener(AddonEvent.PreDraw, "MiragePrismPrismItemDetail", OnMiragePrismPrismItemDetailPreDraw);
+            Service.AddonLifecycle.UnregisterListener(AddonEvent.PreRequestedUpdate, "ItemDetail", OnItemDetailPreRequestedUpdate);
+        });
+        DisposeStep("HighlightObject", () => Service.HighlightObject.Dispose());
+        DisposeStep("HighlightMenus", () => Service.HighlightMenus.Dispose());
+        DisposeStep("CommandManager", () => Service.CommandManager.RemoveHandler(_commandName));
+        DisposeStep("ContextMenu", () => Service.ContextMenu.OnMenuOpened -= ContextMenu_OnMenuOpened);
+        DisposeStep("UiBuilder", () =>
+        {
+            Service.Interface.UiBuilder.Draw -= _windowSystem.Draw;
+            Service.Interface.UiBuilder.OpenConfigUi -= OnOpenConfigUi;
+        });
+        DisposeStep("GameInventory", () => Service.GameInventory.InventoryChangedRaw -= OnInventoryChanged);
+        DisposeStep("WindowSystem", () => _windowSystem.RemoveAllWindows());
+    }
 
-        Service.ChatTwoIpc.OnOpenChatTwoItemContextMenu -= OnOpenChatTwoItemContextMenu;
-        Service.ChatTwoIpc.Disable();
-        Service.ItemVendorLocationIpc.Dispose();
-        Service.HighlightObject.Dispose();
-        Service.HighlightMenus.Dispose();
-
-        _ = Service.CommandManager.RemoveHandler(_commandName);
-        _xivCommon.Functions.Tooltips.OnItemTooltip -= Tooltips_OnOnItemTooltip;
-        _xivCommon.Dispose();
-        Service.ContextMenu.OnMenuOpened -= ContextMenu_OnMenuOpened;
-
-        Service.Interface.UiBuilder.Draw -= _windowSystem.Draw;
-        Service.Interface.UiBuilder.OpenConfigUi -= OnOpenConfigUi;
-        Service.GameInventory.InventoryChangedRaw -= OnInventoryChanged;
-        _windowSystem.RemoveAllWindows();
+    private static void DisposeStep(string step, System.Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            Service.PluginLog.Error(ex, $"卸載步驟 {step} 失敗，其餘步驟照常進行。");
+        }
     }
 
     public void Dispose()
